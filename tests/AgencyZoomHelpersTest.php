@@ -275,4 +275,45 @@ final class AgencyZoomHelpersTest extends TestCase
         $payload = ['contact' => ['external_crm_data' => [['crm_id' => '5']]]];
         $this->assertSame('5', agencyzoom_resolve_called_lead($state, $payload, 'client-x'));
     }
+
+    // --- launch: building PB contacts from API lead + scanned row ----------
+
+    #[Test]
+    public function launch_contact_has_both_phones_address_and_lead_id(): void
+    {
+        $lead = ['id' => 86823295, 'firstname' => 'Luke', 'lastname' => 'Cage', 'email' => 'powercage@phoneburner.biz',
+                 'phone' => '(716) 293-2368', 'secondaryPhone' => '(901) 295-4326',
+                 'streetAddress' => '11 Wall St', 'city' => 'New York city', 'state' => 'New York', 'zip' => '', 'country' => 'USA'];
+        $c = az_build_pb_contact('86823295', $lead, ['phone' => '(716) 293-2368', 'name' => 'Luke Cage']);
+        $pb = $c['pb'] + pb_address_fields($c['address']); // as the launch file merges it
+        $map = $c['map'];
+        $this->assertSame('(716) 293-2368', $pb['phone']);
+        $this->assertSame([['number' => '(901) 295-4326', 'phone_type' => '1', 'phone_label' => 'Secondary']], $pb['additional_phone']);
+        $this->assertSame('86823295', $pb['external_id'], 'call_done resolves the lead via external_id');
+        $this->assertSame([['crm_id' => '86823295', 'crm_name' => 'agencyzoom']], $pb['external_crm_data']);
+        $this->assertSame('11 Wall St', $pb['address1']);
+        $this->assertSame('NY', $pb['state']);
+        $this->assertSame('86823295', $map['crm_identifier']);
+        $this->assertSame('https://app.agencyzoom.com/lead/index?id=86823295', $map['record_url']);
+    }
+
+    #[Test]
+    public function launch_contact_skips_a_duplicate_secondary_and_falls_back_to_scan(): void
+    {
+        $pb = az_build_pb_contact('1', ['phone' => '716-293-2368', 'secondaryPhone' => '(716) 293-2368'], ['phone' => 'x'])['pb'];
+        $this->assertArrayNotHasKey('additional_phone', $pb, 'same number in both fields is dialed once');
+        $pb = az_build_pb_contact('1', ['phone' => '(202) 555-0123', 'secondaryPhone' => '+12025550123'], ['phone' => 'x'])['pb'];
+        $this->assertArrayNotHasKey('additional_phone', $pb, '+1 form of the same number is the same number (Codex)');
+
+        // Lead missing from the API search: dial from the scanned row.
+        $c = az_build_pb_contact('2', null, ['phone' => '(402) 226-6458', 'name' => 'Jamie Madrox', 'email' => 'j@x.biz']);
+        $pb = $c['pb'] + pb_address_fields($c['address']);
+        $this->assertSame('(402) 226-6458', $pb['phone']);
+        $this->assertSame('Jamie', $pb['first_name']);
+        $this->assertSame('Madrox', $pb['last_name']);
+        $this->assertArrayNotHasKey('address1', $pb, 'no lead row → no address sent (never wipe PB data)');
+
+        $this->assertNull(az_build_pb_contact('3', null, ['phone' => '']), 'no phone → not dialable');
+    }
 }
+

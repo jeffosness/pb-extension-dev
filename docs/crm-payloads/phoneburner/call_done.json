@@ -1,0 +1,126 @@
+{
+    "endpoint": "xxxxx://xxxxxxxxxxx.xxxxxxxxxxx.xxx/xxxxxxxx/xxxxxxx_xxxx.xx…",
+    "status": "Xxx Xxxxxxxxxx",
+    "duration": 9,
+    "start_time": "9999-99-99 99:99:99",
+    "end_time": "9999-99-99 99:99:99",
+    "call_id": 9999999999,
+    "ds_id": 99999999,
+    "connected": "9",
+    "recording_link": "/xxxxxxxxx/99999999/9999999999/xxxxxxxxx.xx9",
+    "recording_link_public": "/xxxxxxxxx/xxx/999xxx99x9999999999x9x99x9999999x99999xx9xxx9…",
+    "recording_url": "xxxx://xxx.xxxxxxxxxxx.xxx/xxxxxxxxx/99999999/9999999999/xxx…",
+    "recording_url_public": "xxxx://xxx.xxxxxxxxxxx.xxx/xxxxxxxxx/xxx/999xxx99x9999999999…",
+    "direction": "xxxxxxxx",
+    "call_notes": [
+        "(999) 999-9999 -- Xxxx xxx Xxx Xxx Xxxxxxxxxx.",
+        "Xxxx Xxxxxx"
+    ],
+    "contact": {
+        "user_id": 9999999999,
+        "lead_id": "",
+        "external_id": "99999999",
+        "phone": "9999999999",
+        "first_name": "Xxxxxxx",
+        "last_name": "Xxx xxxxxx",
+        "phones": [
+            {
+                "number": "9999999999",
+                "phone_type": "Xxxx",
+                "phone_label": ""
+            }
+        ],
+        "primary_address": {
+            "address": "",
+            "address_2": "",
+            "city": "XXXXXXX",
+            "state": "Xxxxxxx",
+            "state_other": "",
+            "zip": "99999",
+            "country": "Xxxxxx Xxxxxx"
+        },
+        "addresses": [
+            {
+                "address": "",
+                "address_2": "",
+                "city": "XXXXXXX",
+                "state": "Xxxxxxx",
+                "state_other": "",
+                "zip": "99999",
+                "country": "Xxxxxx Xxxxxx"
+            }
+        ],
+        "description": "",
+        "notes": "-- 99/99/9999 @ 9:99 XX XXX xx Xxxx Xxxxxx -- (999) 999-9999…",
+        "primary_email": "",
+        "emails": [],
+        "account": {
+            "company_name": null,
+            "title": null
+        },
+        "tags": [],
+        "calls": {
+            "total_calls": 9,
+            "last_call_time": "9999-99-99 99:99:99"
+        }
+    },
+    "owner": {
+        "owner_id": 999999999,
+        "first_name": "Xxxx",
+        "last_name": "Xxxxxx",
+        "username": "x@xxxxxxxxxxx.xxx",
+        "email": "x@xxxxxxxxxxx.xxx"
+    },
+    "agent": {
+        "user_id": "999999999",
+        "first_name": "Xxxx",
+        "last_name": "Xxxxxx",
+        "username": "x@xxxxxxxxxxx.xxx",
+        "email": "x@xxxxxxxxxxx.xxx"
+    },
+    "custom_fields": {
+        "Renewal Date": null,
+        "Company Name": "",
+        "Annual Payment Check": "xx"
+    },
+    "typed_custom_fields": [
+        {
+            "type": "9",
+            "name": "Xxxxxxx Xxxx",
+            "value": null
+        },
+        {
+            "type": "9",
+            "name": "Xxxxxxx Xxxx",
+            "value": ""
+        }
+    ],
+    "custom_data": {
+        "client_id": "x9x9999x-xx99-99x9-9x9x-9x9999x99999",
+        "source": "xxx-xxxxxxxxx",
+        "crm_name": "xxxxxxxxxx"
+    },
+    "outbound_caller_id": "+99999999999",
+    "call_history": {
+        "1": {
+            "call_id": "9999999999",
+            "datetime": "9999-99-99 99:99:99",
+            "phone_number": "+99999999999",
+            "connected": true
+        }
+    },
+    "lead_source": {
+        "lead_source_id": 99999,
+        "lead_source_name": "XXX"
+    },
+    "total_call_attempts": 9,
+    "follow_up": "",
+    "folder": {
+        "id": "999999",
+        "name": "Xxx Xxxxxxxxxx"
+    },
+    "events": {
+        "last_event": null,
+        "next_event": null
+    }
+}
