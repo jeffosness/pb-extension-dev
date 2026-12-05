@@ -77,4 +77,12 @@ foreach ($requiredDirs as $label => $dir) {
 $logDir = defined('PB_LOG_DIR') ? (string)PB_LOG_DIR : (dirname(__DIR__, 2) . '/var/log');
 add_check($results, 'Log dir writable (api.log)', is_dir($logDir) && is_writable($logDir), $logDir);
 
+// PHP extensions the code calls. A missing one fails SILENTLY at runtime:
+// mbstring was absent on the VPS until 2026-12-05 and Forth transcripts over
+// 20 KB crashed in mb_strcut() and were lost (LESSONS.md 2026-12-05).
+// Keep this list in sync with SERVER_SETUP.md → PHP extensions.
+foreach (['mbstring', 'curl', 'json', 'openssl'] as $ext) {
+  add_check($results, "PHP extension: $ext", extension_loaded($ext), $ext);
+}
+
 echo json_encode($results, JSON_PRETTY_PRINT);

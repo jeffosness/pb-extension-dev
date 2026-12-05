@@ -76,6 +76,8 @@ sudo apt install -y \
   git unzip ufw
 ```
 
+**PHP extensions are tied to the PHP version.** `php-mbstring` installs the extension for the *current default* PHP; after a PHP version upgrade (e.g. 8.1 → 8.3) you must install the matching `php8.3-mbstring` / `php8.3-curl` / `php8.3-xml` again, or the code fails at runtime with "Call to undefined function". That happened here: mbstring was missing until 2026-12-05 and long Forth transcripts were lost (LESSONS.md). After any PHP change, check `curl -s https://extension.phoneburner.biz/health.php | jq` and confirm every `PHP extension:` check is ok.
+
 Enable required Apache modules:
 
 ```bash
