@@ -174,7 +174,7 @@ function {crm_name}_log_call(array $state, array $payload, array $lastCall, stri
 //   the crm_name — so hubspot_log_call, not hs_log_call.
 ```
 
-The universal `call_done.php` webhook is a pure dispatcher — it MUST NOT contain provider-specific logic. Each provider owns its own call logger (`hs_call_logger.php`, `close_call_logger.php`, `apollo_call_logger.php`). See CLAUDE.md's "Adding New CRM Providers → Phase 3: Call Logging" for the rules that apply inside these files (self-contained curl, three-tier contact lookup, disposition mapping, etc.).
+The universal `call_done.php` webhook is a pure dispatcher — it MUST NOT contain provider-specific logic. Each provider owns its own call logger (`hs_call_logger.php`, `close_call_logger.php`, `apollo_call_logger.php`, `forth_call_logger.php`, `agencyzoom_call_logger.php`). **The rules for these files live in one place: [CRMS.md → Phase 3: Call Logging](CRMS.md#phase-3-call-logging)** (never fail the webhook, the three-tier record lookup with PB's nested contact shape, per-CRM transcript decisions, click-to-call kept separate). Non-OAuth providers (Forth: API key pair; AgencyZoom: email + password exchanged once for rotating tokens) replace step 1's OAuth files with `save_credentials.php`.
 
 ---
 

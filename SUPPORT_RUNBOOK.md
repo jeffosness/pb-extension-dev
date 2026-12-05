@@ -43,6 +43,21 @@ Dev and prod live on the same VPS as separate installations. Which log file to g
 ssh jeff@extension.phoneburner.biz
 ```
 
+### Reading logs from a Claude session (or without a shell): `ssh pbx-logs`
+
+Claude Code sessions can't use Jeff's interactive key: it has a passphrase and the Windows ssh-agent is off. They use a **separate read-only key** that the server pins to [`scripts/ops/pbx-logs`](scripts/ops/pbx-logs) (`restrict,command=...` in `~jeff/.ssh/authorized_keys`). That key can only read `api.log` for one env. It gets no shell, and it can't reach sessions or tokens.
+
+```bash
+ssh pbx-logs tail dev 50                              # last 50 lines
+ssh pbx-logs grep prod '<SUPPORT_ID>'                 # one request, all its lines
+ssh pbx-logs grep dev '"event":"agencyzoom_call_log'  # any event name
+ssh pbx-logs grepall prod 'forth_call_log.skip'       # also searches rotated logs
+ssh pbx-logs files prod                               # what's in the log dir
+```
+
+- **Local side:** `~/.ssh/pbx_logs` (no passphrase, comment `claude-logs-readonly`) and a `Host pbx-logs` block in `~/.ssh/config`: HostName 74.208.44.87, User jeff, IdentityFile ~/.ssh/pbx_logs, IdentitiesOnly yes.
+- **Server side:** `/usr/local/bin/pbx-logs`, installed from the repo copy. **If the script changes in the repo, reinstall it:** `sudo install -m 755 /opt/pb-extension/scripts/ops/pbx-logs /usr/local/bin/pbx-logs`.
+
 **The command examples below use the dev path for readability.** If you're triaging a customer report, swap `/opt/pb-extension-dev/` for `/opt/pb-extension/` in every path.
 
 ---
@@ -165,11 +180,11 @@ For 90% of tickets, this is what you'll actually type:
 
 ```bash
 ssh jeff@extension.phoneburner.biz \
-  "grep '<SUPPORT_ID>' /opt/pb-extension-dev/var/log/api.log | jq ." \
+  "grep '<SUPPORT_ID>' /opt/pb-extension/var/log/api.log | jq ." \
   | tee /tmp/support-lookup.json
 ```
 
-Swap `<SUPPORT_ID>` for the 12-char string from the alert. Output shows every field you need, and `/tmp/support-lookup.json` saves it locally for pasting into the ticket.
+Swap `<SUPPORT_ID>` for the 12-char string from the alert. This is the **prod** path (customer reports); for a dev repro use `/opt/pb-extension-dev/`. Without a shell (Claude sessions): `ssh pbx-logs grep prod '<SUPPORT_ID>'`. Output shows every field you need, and `/tmp/support-lookup.json` saves it locally for pasting into the ticket.
 
 ---
 

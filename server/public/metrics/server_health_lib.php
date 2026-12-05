@@ -12,7 +12,7 @@
 // Functions only — no top-level side effects, so a direct HTTP request to
 // this file (already behind /metrics/ Basic Auth) does nothing.
 //
-// Storage (outside the webroot, next to app.log):
+// Storage (outside the webroot, in the log dir, next to api.log):
 //   {log dir}/health/health-YYYY-MM-DD.jsonl   one JSON sample per line, 30-day retention
 //   {log dir}/health/state.json                latest sample + recent ring + alert state
 //
@@ -58,10 +58,11 @@ function sh_alert_rules(): array {
 // Paths
 // ---------------------------------------------------------------------------
 
-/** Directory holding health samples + state. Derived from LOG_FILE so it is outside the webroot. */
+/** Directory holding health samples + state: <log dir>/health, outside the webroot. */
 function sh_health_dir(array $cfg): string {
-    $logFile = (string)($cfg['LOG_FILE'] ?? '');
-    $logDir  = $logFile !== '' ? dirname($logFile) : dirname(__DIR__, 3) . '/var/log'; // metrics -> public -> server -> repo
+    $logDir = function_exists('pb_log_dir')
+        ? pb_log_dir()
+        : (defined('PB_LOG_DIR') ? (string)PB_LOG_DIR : dirname(__DIR__, 3) . '/var/log'); // metrics -> public -> server -> repo
     return rtrim($logDir, '/\\') . '/health';
 }
 

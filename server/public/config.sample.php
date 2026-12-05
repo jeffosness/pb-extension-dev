@@ -50,9 +50,10 @@ return [
     'SOFTPHONE_TEST_TOKEN' => '',
 
     // ── Logging ──────────────────────────────────────────────────
-    // Dev:  /opt/pb-extension-dev/var/log/app.log
-    // Prod: /opt/pb-extension/var/log/app.log
-    'LOG_FILE' => '/opt/pb-extension-dev/var/log/app.log',
+    // No config key: everything logs to <repo>/var/log/api.log
+    //   Dev:  /opt/pb-extension-dev/var/log/api.log
+    //   Prod: /opt/pb-extension/var/log/api.log
+    // Override the directory with define('PB_LOG_DIR', ...). See SUPPORT_RUNBOOK.md.
 
     // ── Server health alerts (Slack) ─────────────────────────────
     // Incoming-webhook URL that scripts/cron/collect_server_health.php posts
