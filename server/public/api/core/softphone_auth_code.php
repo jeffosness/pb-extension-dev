@@ -134,6 +134,18 @@ function ctc_supported_crm_config(string $crm_name): ?array
                 'crm_id_pattern' => '/^\d{1,20}$/',
                 'logs_ctc_calls' => true,
             ];
+        case 'agencyzoom':
+            return [
+                'token_loader'   => 'load_agencyzoom_tokens',
+                // Tokens from the one-time email+password exchange; the
+                // rotating refresh_token is what "connected" means (GH #277).
+                'connected_key'  => 'refresh_token',
+                // crm_id is the numeric AgencyZoom LEAD id the pill carries
+                // (tr[data-id], /lead/index?id=). CTC closes the lead's oldest
+                // open call task, like a dial session.
+                'crm_id_pattern' => '/^\d{1,20}$/',
+                'logs_ctc_calls' => true,
+            ];
         // case 'close':
         //   return [ 'token_loader' => 'load_close_tokens', 'connected_key' => 'access_token', 'crm_id_pattern' => '/^cont_[a-zA-Z0-9]+$/', 'logs_ctc_calls' => true ];
         // case 'apollo':

@@ -114,6 +114,10 @@ function token_read_whitelist(): array
             'state', 'save_credentials', 'oauth_disconnect',
             'call_done', 'transcript_done', 'transcript_retry',
             'agencyzoom_token_refresh', 'agencyzoom_call_retry',
+            // Click-to-call: softphone_auth_code checks the connection before
+            // writing the intent; softphone_call_done logs the CTC call;
+            // softphone_transcript adds the transcript.
+            'softphone_auth_code', 'softphone_call_done', 'softphone_transcript',
         ],
     ];
 }

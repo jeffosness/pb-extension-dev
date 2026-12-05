@@ -1950,6 +1950,11 @@ async function saveAgencyZoomCredentials() {
   AGENCYZOOM_STATE.needsReconnect = false;
   if (status) status.textContent = "Connected ✔";
   if (btn) btn.disabled = false;
+
+  // Standing host permission for app.agencyzoom.com (Connect is a user
+  // gesture), so click-to-call pills render on page load without waiting for a
+  // dial-session launch. CRMS.md → Adding click-to-call, gotcha #1.
+  try { await requestOptionalPermissionForActiveSiteBestEffort(); } catch (e) { /* best effort */ }
   applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
   await showAlert(
     "AgencyZoom connected. From now on each call closes the lead's oldest open call task " +

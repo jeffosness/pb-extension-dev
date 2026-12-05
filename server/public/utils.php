@@ -1028,6 +1028,54 @@ if (!function_exists('redact_pii_recursive')) {
  * webhook fire in the dev soak window. Caught by adversarial review before
  * prod, but the class needs the fallback below to actually close.
  */
+/**
+ * Mask a payload down to its SHAPE: every key and the nesting kept, values
+ * replaced (letters → x/X, digits → 9, other characters kept; true/false/null
+ * and "" kept; lists cut to 2 items; strings cut to 60 chars). Same rules as
+ * scripts/scrub-payload.php. No PII survives, only field names, types and lengths.
+ */
+function pb_mask_shape($v)
+{
+    if (is_array($v)) {
+        if (array_is_list($v)) {
+            return array_map('pb_mask_shape', array_slice($v, 0, 2));
+        }
+        $out = [];
+        foreach ($v as $k => $x) $out[$k] = pb_mask_shape($x);
+        return $out;
+    }
+    if (is_int($v)) return (int)str_repeat('9', strlen((string)abs($v)));
+    if (is_float($v)) return (float)preg_replace('/\d/', '9', (string)$v);
+    if (!is_string($v) || $v === '') return $v;
+    $s = mb_substr($v, 0, 60);
+    // Uppercase → X, then EVERY other letter of any script (incl. uncased CJK,
+    // Arabic, Hebrew) → x, combining marks dropped, every number → 9.
+    $s = preg_replace(['/\p{Lu}/u', '/[\p{Ll}\p{Lt}\p{Lm}\p{Lo}]/u', '/\p{M}/u', '/\p{N}/u'], ['X', 'x', '', '9'], $s);
+    return mb_strlen($v) > 60 ? $s . '…' : $s;
+}
+
+/**
+ * DEV ONLY: log the masked shape of a PhoneBurner webhook payload as a
+ * `pb_payload_capture` event, so we learn PB's real field names from live
+ * traffic instead of guessing (LESSONS.md 2026-12-05). The shape goes in as a
+ * JSON string so key-based redaction doesn't hide which field a value lives in.
+ * Never runs on prod (BASE_URL must be the dev host). Read with:
+ *   ssh pbx-logs grep dev pb_payload_capture
+ */
+function pb_dev_payload_capture(string $kind, $payload): void
+{
+    try {
+        $base = (string)(cfg()['BASE_URL'] ?? '');
+        if (strpos($base, 'extension-dev.') === false || !is_array($payload)) return;
+        $json = json_encode(pb_mask_shape($payload), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!is_string($json)) return;
+        if (strlen($json) > 16000) $json = substr($json, 0, 16000) . '…';
+        _pb_write_api_log('pb_payload_capture', ['kind' => $kind, 'shape_json' => $json]);
+    } catch (\Throwable $e) {
+        // capture is diagnostics only; never affect the webhook
+    }
+}
+
 function _pb_write_api_log(string $event, array $fields): void {
     // Prefer bootstrap.php's api_log if loaded (endpoint context) — same
     // shape, same file, plus the request_id/duration wired via bootstrap's

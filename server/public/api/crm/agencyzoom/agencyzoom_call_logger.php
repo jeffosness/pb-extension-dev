@@ -91,6 +91,75 @@ function agencyzoom_log_call(array $state, array $payload, array $lastCall, stri
 }
 
 /**
+ * Log a click-to-call (softphone) call: the SESSION-LESS path. Called from
+ * webhooks/softphone_call_done.php with client_id recovered from the CTC intent
+ * bridge and the AgencyZoom lead id the pill carried (contact.crm_id).
+ *
+ * Same engine as dial sessions (agencyzoom_apply_call): closes the lead's oldest
+ * open call task due today or earlier, else creates one; retry queue; rep edits
+ * win. With no session, each CTC call is its own "session" (task doc keyed by
+ * the softphone call_id), so every click-to-call call counts as one attempt.
+ *
+ * Softphone envelope (real capture in softphone_call_done.php's header): UUID
+ * call_id, no `connected` field, contact = {crm_name, crm_id, phone}. The
+ * recording is sent whenever present (PB only makes one for connected calls).
+ */
+function agencyzoom_log_ctc_call(string $client_id, string $leadId, array $payload, string $status): bool {
+  if ($client_id === '' || !ctype_digit($leadId)) {
+    api_log('agencyzoom_ctc_log.skip', ['reason' => 'bad_client_id_or_lead_id']);
+    return false;
+  }
+  if (!is_file(agencyzoom_token_path($client_id))) {
+    api_log('agencyzoom_ctc_log.skip', ['reason' => 'not_connected']);
+    return false;
+  }
+  $callId = is_string($payload['call_id'] ?? null) ? $payload['call_id'] : '';
+  if ($callId === '') {
+    api_log('agencyzoom_ctc_log.skip', ['reason' => 'no_call_id']);
+    return false;
+  }
+
+  $input = [
+    'client_id'     => $client_id,
+    'doc_key'       => az_task_doc_key('ctc:' . $callId, $leadId),
+    'lead_id'       => $leadId,
+    'call_key'      => 'call:' . $callId,
+    'status'        => $status,
+    'duration'      => (int)($payload['duration'] ?? 0),
+    'start_time'    => (string)($payload['start_time'] ?? ''),
+    'recording_url' => (string)($payload['recording_url_public'] ?? ''),
+    'notes'         => array_values(array_filter(array_map(
+      fn($n) => is_scalar($n) ? trim((string)$n) : '',
+      is_array($payload['call_notes'] ?? null) ? $payload['call_notes'] : []
+    ), 'strlen')),
+  ];
+
+  // Transcript target keyed by the softphone call_id (a UUID). The
+  // softphone_transcript webhook is HMAC-signed; `source` keeps this target
+  // unusable from the dial-session receiver, and `crm_id` must match the
+  // signed payload's contact. Stored before the writes (see agencyzoom_log_call).
+  transcript_target_store($callId, [
+    'provider'  => 'agencyzoom',
+    'source'    => 'softphone',
+    'client_id' => $client_id,
+    'crm_id'    => $leadId,
+    'lead_id'   => $leadId,
+    'doc_key'   => $input['doc_key'],
+    'call_key'  => $input['call_key'],
+  ]);
+
+  $result = agencyzoom_apply_call($input);
+  if ($result === 'retry') agencyzoom_call_retry_store($input);
+  api_log('agencyzoom_ctc_log', [
+    'client_id_hash' => substr(hash('sha256', $client_id), 0, 12),
+    'lead_id'        => (int)$leadId,
+    'result'         => $result,
+    'source'         => 'click_to_call',
+  ]);
+  return $result === 'done';
+}
+
+/**
  * Do (or finish) logging one call. Safe to re-run with the same input.
  * Returns 'done', 'retry' (transient failure — queue it) or 'skip' (nothing
  * more can be done: disconnected, needs reconnect, unrecoverable).
