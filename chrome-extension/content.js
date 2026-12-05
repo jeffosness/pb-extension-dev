@@ -2668,16 +2668,36 @@ function pbCtcFindAgencyZoom() {
     // Lead drawer: editable phone inputs. Lead id from the dock header; on the
     // full lead page (same form) fall back to the URL id. No id → no pill, so
     // a call can never log to the wrong lead.
-    var heading = document.querySelector(".az-dock__top-heading");
-    var dockMatch = heading && (heading.textContent || "").match(/ID:\s*(\d+)/);
-    var formLead = dockMatch ? dockMatch[1] : pageLead;
-    if (formLead) {
+    // The Pipeline view (/referral/pipeline) can hold more than one dock
+    // header (2026-12-05: pills showed on the Leads-list drawer but not the
+    // Pipeline drawer), so pair each input with the header of ITS OWN dock:
+    // walk up from the input to the nearest ancestor holding a header with an
+    // id. Fallback: exactly one distinct id on the page.
+    var headingIds = {};
+    var allHeadings = document.querySelectorAll(".az-dock__top-heading");
+    for (var hh = 0; hh < allHeadings.length; hh++) {
+      var hm = (allHeadings[hh].textContent || "").match(/ID:\s*(\d+)/);
+      if (hm) headingIds[hm[1]] = true;
+    }
+    var distinctIds = Object.keys(headingIds);
+    var leadForInput = function (inp) {
+      for (var node = inp.parentElement; node && node !== document.body; node = node.parentElement) {
+        var h = node.querySelector(".az-dock__top-heading");
+        var m = h && (h.textContent || "").match(/ID:\s*(\d+)/);
+        if (m) return m[1];
+      }
+      if (distinctIds.length === 1) return distinctIds[0];
+      return pageLead;
+    };
+    {
       var inputs = document.querySelectorAll(
         "input#customerreferral-phone, input#customerreferral-secondaryphone"
       );
       for (var q = 0; q < inputs.length; q++) {
         var inp = inputs[q];
         if (!pbCtcAzIsPhone(inp.value)) continue;
+        var formLead = leadForInput(inp);
+        if (!formLead) continue;
         var group = inp.parentElement;
         if (group && window.getComputedStyle(group).position === "static") {
           group.style.position = "relative";

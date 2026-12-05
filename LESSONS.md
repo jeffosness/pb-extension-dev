@@ -362,6 +362,14 @@ Broader lesson — **when a class of failure repeats, the fix isn't "another LES
 
 **Process change:** A new call logger's end-to-end test must feed a captured real `call_done` payload (or the PB contact-lookup shape), never a hand-written one. The resolver now has a unit test for the real shape (`call_done_shape_resolves_via_external_id`). The stale `app.log` instructions in CLAUDE.md, SERVER_SETUP.md and the PR template now point to `api.log`. A shared resolver for all loggers (HubSpot, Close and Forth each carry their own copy, and Close's has the same latent flat-lookup bug) is worth doing but is not part of this fix.
 
+## 2026-12-05 — mbstring missing on the VPS; long Forth transcripts silently lost
+
+**What happened:** The server's PHP had no `mbstring` extension, though SERVER_SETUP.md lists `php-mbstring` (most likely lost in a PHP version upgrade; extension packages are per-version). Any code path calling `mb_*` crashed. Transcript loggers only call `mb_strcut()` when a transcript exceeds 20 KB, so short calls worked. Between Dec 1 and Dec 4, prod logged 8 `transcript_apply.error: Call to undefined function mb_strcut()` for Forth, about 2 long-call transcripts that were retried and given up. PhoneBurner never resends, so they're lost. Found only because a new dev-only diagnostic (`pb_dev_payload_capture`) logged its own failure reason after two wrong guesses about why it was silent.
+
+**Why we didn't catch it:** Nothing checked that the runtime matched the code's requirements. The failure only triggers on long transcripts, the error was swallowed into a generic `transcript_apply.error`, and no alert watches that event. Our own diagnostic first swallowed the same error in a bare `catch`.
+
+**Process change:** `health.php` now checks every PHP extension the code calls (mbstring, curl, json, openssl). SERVER_SETUP.md warns that extensions must be reinstalled after a PHP version upgrade and says to verify via health.php. Diagnostics and catch blocks log *why* they failed; never a bare `catch {}`.
+
 ## Template for new entries
 
 ```markdown
