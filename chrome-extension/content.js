@@ -2568,7 +2568,11 @@ function pbCtcFindForth() {
 // lead-page value span) we wrap the number once in an inline
 // <span class="pb-ctc-num"> so the pill sits inside the cell/span; a button
 // placed after a <td> would break the table.
-// Not covered yet: the lead drawer (editable <input id="customerreferral-phone">).
+//   Lead drawer (opens from the Leads list)
+//               <input id="customerreferral-phone"> / <input id="customerreferral-secondaryphone">
+//               (EDITABLE), lead id from the dock header "ID: {leadId}"
+//               (.az-dock__top-heading). The pill sits inside the input's right
+//               edge and dials the field's value at click time.
 // The WHOLE text must be a US phone number in a normal format, e.g.
 // "(402) 226-6458", "402-226-6458", "+1 402 226 6458". "Contains 10 digits" is
 // not enough: a date like "1/1/2026, 12:00am" or a task title can carry digits.
@@ -2660,6 +2664,37 @@ function pbCtcFindAgencyZoom() {
         });
       }
     }
+
+    // Lead drawer: editable phone inputs. Lead id from the dock header; on the
+    // full lead page (same form) fall back to the URL id. No id → no pill, so
+    // a call can never log to the wrong lead.
+    var heading = document.querySelector(".az-dock__top-heading");
+    var dockMatch = heading && (heading.textContent || "").match(/ID:\s*(\d+)/);
+    var formLead = dockMatch ? dockMatch[1] : pageLead;
+    if (formLead) {
+      var inputs = document.querySelectorAll(
+        "input#customerreferral-phone, input#customerreferral-secondaryphone"
+      );
+      for (var q = 0; q < inputs.length; q++) {
+        var inp = inputs[q];
+        if (!pbCtcAzIsPhone(inp.value)) continue;
+        var group = inp.parentElement;
+        if (group && window.getComputedStyle(group).position === "static") {
+          group.style.position = "relative";
+        }
+        // Keep typed text clear of the pill.
+        if (!inp.style.paddingRight) inp.style.paddingRight = "32px";
+        var top = inp.offsetTop + Math.max(0, Math.round((inp.offsetHeight - 20) / 2));
+        out.push({
+          el: inp,
+          number: pbCtcNormalizePhone(inp.value),
+          recordId: formLead,
+          objectType: "lead",
+          liveInput: inp,
+          pillStyle: "position:absolute;right:8px;top:" + top + "px;margin-left:0;",
+        });
+      }
+    }
   } catch (e) {}
   return out;
 }
@@ -2746,11 +2781,21 @@ function pbCtcDecorate() {
       btn.style.cssText =
         "margin-left:6px;padding:2px;background:transparent;border:0;" +
         "cursor:pointer;vertical-align:middle;line-height:1;";
+      // Optional per-finder placement (e.g. AgencyZoom's drawer puts the pill
+      // inside an editable input's right edge). Finders without it are unchanged.
+      if (t.pillStyle) btn.style.cssText += t.pillStyle;
 
-      (function (number, recordId, objectType, taskId) {
+      (function (number, recordId, objectType, taskId, liveInput) {
         btn.addEventListener("click", function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
+          // Editable-field pills dial what's in the field NOW (the rep may
+          // have just corrected it), not what was there when the pill rendered.
+          if (liveInput) {
+            var live = (liveInput.value || "").trim();
+            if (!pbCtcAzIsPhone(live)) return;
+            number = pbCtcNormalizePhone(live);
+          }
           // Background opens our hosted softphone window and places the dial.
           // recordId/objectType travel with the click so list-view pills carry
           // per-row identity; record-page pills omit them (null) and let
@@ -2770,7 +2815,7 @@ function pbCtcDecorate() {
             });
           } catch (e) {}
         });
-      })(t.number, t.recordId, t.objectType, t.taskId);
+      })(t.number, t.recordId, t.objectType, t.taskId, t.liveInput || null);
 
       anchor.insertAdjacentElement("afterend", btn);
     }

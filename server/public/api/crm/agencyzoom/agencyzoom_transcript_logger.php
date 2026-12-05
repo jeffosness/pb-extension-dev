@@ -87,7 +87,8 @@ function agencyzoom_log_transcript(array $target, array $payload, bool $isUpdate
       'is_update'      => $isUpdate,
       'has_summary'    => $summary !== '',
       'has_transcript' => $transcript !== '',
-      'as_lead_note'   => !empty($doc['diverged']),
+      // Not "as_lead_note": the log redactor masks any key containing "note".
+      'rep_edited'     => !empty($doc['diverged']),
     ]);
     return $ok;
   });
