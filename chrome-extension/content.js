@@ -812,10 +812,11 @@ function scanCloseContacts(maxContacts) {
 // once, not five times. If any batch-checkbox in the table is checked we
 // honor that as an explicit selection; otherwise we scan every visible row.
 //
-// AgencyZoom has no public API we can hit here, so this is DOM-scraping only.
-// That means we can't auto-mark tasks complete after a call — users mark
-// tasks done in AgencyZoom's own UI (the "mark to done" checkbox on each row)
-// after their dial session.
+// Launching is DOM-scraping only. Reps who connect AgencyZoom in the popup
+// (GH #277) also get each call written back through AgencyZoom's API: the
+// server closes the lead's oldest open call task (agencyzoom_call_logger.php),
+// keyed by the lead id this scanner sends as crm_identifier. Without that
+// connection, reps mark tasks done in AgencyZoom's own UI.
 
 function scanAgencyZoomTasks(maxContacts) {
   maxContacts = maxContacts || 500;

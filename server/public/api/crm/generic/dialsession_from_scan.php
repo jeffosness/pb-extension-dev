@@ -145,6 +145,17 @@ $callbacks = [
     ],
 ];
 
+// AgencyZoom launches through this L2 scan but logs calls through its API once
+// the rep has connected it in Settings (GH #277). Only those sessions need the
+// transcript webhook: its logger adds the AI summary to the logged task. Every
+// other scan session would just produce "no target" skips, so leave it off.
+if ($crmName === 'agencyzoom' && is_file(agencyzoom_token_path((string)$client_id))) {
+    $callbacks[] = [
+        'callback_type' => 'api_transcript',
+        'callback'      => $base . '/webhooks/transcript_done.php?s=' . urlencode($session_token),
+    ];
+}
+
 $payload = [
     'name'      => 'CRM List – ' . gmdate('c'),
     'contacts'  => $pbContacts,

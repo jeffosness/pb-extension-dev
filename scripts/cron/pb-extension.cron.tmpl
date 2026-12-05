@@ -19,6 +19,18 @@ MAILTO=""
 # anything older than 7 days. See transcript_retry.php.
 */5 * * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/transcript_retry.php >/dev/null 2>&1
 
+# Keep AgencyZoom connections alive (daily, 04:10 server time). AgencyZoom's
+# refresh token lasts 7 days and rotates on use; this refreshes any connection
+# with under 5 days left so reps who don't dial for a week stay connected.
+# Disconnected reps have no token file and are never touched. See
+# agencyzoom_token_refresh.php.
+10 4 * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/agencyzoom_token_refresh.php >/dev/null 2>&1
+
+# Retry AgencyZoom call logs that hit a transient AgencyZoom failure at
+# call_done time (5m / 15m / 1h backoff, then give up). Queue files live in the
+# transcript store and share its 7-day sweep. See agencyzoom_call_retry.php.
+*/5 * * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/agencyzoom_call_retry.php >/dev/null 2>&1
+
 # Stale SSE presence files (daily, 03:00 server time). Live sessions rewrite theirs constantly.
 0 3 * * * www-data find {{REPO_DIR}}/server/public/metrics/sse_presence -type f -name '*.json' -mtime +1 -delete
 

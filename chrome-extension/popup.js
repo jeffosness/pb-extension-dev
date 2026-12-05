@@ -24,6 +24,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes.pb_env_override) return;
   const env = changes.pb_env_override.newValue;
   BASE_URL = BASE_URLS[env] || BASE_URLS[DEFAULT_ENV];
+  // Keep env-gated features (agencyzoomL3Enabled) in step with the backend we
+  // now talk to, so switching dev → prod hides them immediately.
+  POPUP_ENV = env === "prod" || env === "dev" ? env : DEFAULT_ENV;
+  if (typeof applyContextVisibility === "function") {
+    applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
+  }
 });
 
 function $(id) {
@@ -679,6 +685,23 @@ let HS_STATE = { connected: false, portalId: null, hasTaskScope: false };
 let CLOSE_STATE = { connected: false };
 let APOLLO_STATE = { connected: false };
 let FORTH_STATE = { connected: false };
+let AGENCYZOOM_STATE = { connected: false, needsReconnect: false };
+
+// Resolved once at popup init (getEnvOverride) so the gates below are sync.
+let POPUP_ENV = DEFAULT_ENV;
+
+// AgencyZoom call logging (GH #277) feature gate. AgencyZoom still LAUNCHES
+// through the L2 task-list scan; this gate only hides the Connect / Settings
+// cards that turn on call + transcript logging and task closing.
+// TO LAUNCH: change this to `return true;` once the agencyzoom server code is on
+// prod (prod-* tag), then bump the manifest + changelog + KB §26.
+function agencyzoomL3Enabled() {
+  return POPUP_ENV === "dev";
+}
+
+function isAgencyZoomPage(ctx) {
+  return !!(ctx && ctx.crmId === "agencyzoom");
+}
 
 function setCrmHeader(context) {
   ACTIVE_CTX = context || null;
@@ -864,6 +887,26 @@ function applyContextVisibility(ctx, pbConnected) {
   }
   if (forthCanDial) {
     refreshForthDialUi(forthIsRecord);
+  }
+
+  // AgencyZoom (GH #277). Launching stays on the Scan & Launch card above; these
+  // cards only turn call logging on/off. Connect card: on an AgencyZoom page
+  // when not connected, or when AgencyZoom rejected our saved login.
+  const azOn = agencyzoomL3Enabled();
+  const azNeedsLogin = !AGENCYZOOM_STATE.connected || AGENCYZOOM_STATE.needsReconnect;
+  setVisible($("agencyzoom-connect-card"), azOn && isAgencyZoomPage(ctx) && azNeedsLogin);
+  const azReconnectNote = $("agencyzoom-reconnect-note");
+  setVisible(azReconnectNote, AGENCYZOOM_STATE.needsReconnect);
+  setVisible($("agencyzoom-settings-card"), azOn && AGENCYZOOM_STATE.connected);
+  if (azOn && AGENCYZOOM_STATE.connected) {
+    const azSettingsStatus = $("agencyzoom-settings-status");
+    const azDisconnectBtn = $("agencyzoom-disconnect");
+    if (azSettingsStatus) {
+      azSettingsStatus.textContent = AGENCYZOOM_STATE.needsReconnect
+        ? "Login expired — reconnect on an AgencyZoom page to keep logging calls."
+        : "Connected ✔ — calls log to AgencyZoom tasks.";
+    }
+    if (azDisconnectBtn) azDisconnectBtn.disabled = false;
   }
 
   // Populate active cards
@@ -1847,6 +1890,100 @@ async function disconnectForth() {
   activateTab("dial");
 }
 
+// ---------------------------
+// AgencyZoom connection (call logging, GH #277)
+// ---------------------------
+
+async function checkAgencyZoomConnectionState() {
+  try {
+    const state = await hsPost("crm/agencyzoom/state.php");
+    AGENCYZOOM_STATE.connected = !!state?.agencyzoom?.connected;
+    AGENCYZOOM_STATE.needsReconnect = !!state?.agencyzoom?.needs_reconnect;
+  } catch (e) {
+    AGENCYZOOM_STATE.connected = false;
+    AGENCYZOOM_STATE.needsReconnect = false;
+  }
+  return AGENCYZOOM_STATE.connected;
+}
+
+// The server logs in to AgencyZoom once with these and keeps only the
+// resulting tokens. The password never reaches storage on either side.
+async function saveAgencyZoomCredentials() {
+  if (!agencyzoomL3Enabled()) return;
+  const userEl = $("agencyzoom-username");
+  const passEl = $("agencyzoom-password");
+  const status = $("agencyzoom-connect-status");
+  const btn = $("agencyzoom-save-credentials");
+
+  const username = (userEl?.value || "").trim();
+  const password = passEl?.value || "";
+
+  if (!username || !password) {
+    if (status) status.textContent = "Enter your AgencyZoom email and password.";
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (status) {
+    status.textContent = "Signing in to AgencyZoom…";
+    status.classList.add("loading");
+  }
+
+  const resp = await hsPost("crm/agencyzoom/save_credentials.php", {
+    agencyzoom_username: username,
+    agencyzoom_password: password,
+  });
+
+  if (status) status.classList.remove("loading");
+  // Clear the password from the DOM whatever happened.
+  if (passEl) passEl.value = "";
+
+  if (!resp || resp.ok !== true) {
+    const errorMsg = getErrorMessage(resp, "Could not connect AgencyZoom. Check your email and password.");
+    if (status) status.textContent = errorMsg;
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+
+  AGENCYZOOM_STATE.connected = true;
+  AGENCYZOOM_STATE.needsReconnect = false;
+  if (status) status.textContent = "Connected ✔";
+  if (btn) btn.disabled = false;
+  applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
+  await showAlert(
+    "AgencyZoom connected. From now on each call closes the lead's oldest open call task " +
+    "(or adds a completed Call task) with the result, recording link and AI summary."
+  );
+}
+
+async function disconnectAgencyZoom() {
+  if (!agencyzoomL3Enabled()) return;
+  const confirmed = await showConfirm(
+    "Disconnect AgencyZoom? Calls will stop logging to AgencyZoom tasks. You can still launch dial sessions from your task list."
+  );
+  if (!confirmed) return;
+
+  const btn = $("agencyzoom-disconnect");
+  const settingsStatus = $("agencyzoom-settings-status");
+  if (btn) btn.disabled = true;
+  if (settingsStatus) settingsStatus.textContent = "Disconnecting…";
+
+  const resp = await hsPost("crm/agencyzoom/oauth_disconnect.php");
+
+  if (!resp || resp.ok !== true) {
+    const errorMsg = getErrorMessage(resp, "Failed to disconnect AgencyZoom.");
+    if (settingsStatus) settingsStatus.textContent = "Failed to disconnect.";
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+
+  AGENCYZOOM_STATE.connected = false;
+  AGENCYZOOM_STATE.needsReconnect = false;
+  applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
+}
+
 function refreshForthDialUi(isRecord) {
   const btn = $("forth-dial-action");
   const status = $("forth-dial-status");
@@ -2477,6 +2614,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("forth-save-credentials")?.addEventListener("click", saveForthCredentials);
   $("forth-disconnect")?.addEventListener("click", disconnectForth);
 
+  // AgencyZoom call logging (GH #277)
+  $("agencyzoom-save-credentials")?.addEventListener("click", saveAgencyZoomCredentials);
+  $("agencyzoom-disconnect")?.addEventListener("click", disconnectAgencyZoom);
+
   // Inline Connect prompts on the Dial tab (issue #113). Each button just
   // delegates to the existing OAuth-start function for that CRM.
   $("hs-connect-inline-btn")?.addEventListener("click", startHubSpotOAuth);
@@ -2524,6 +2665,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   // this probe (and its server request) never fires for prod customers.
   if (isForthL3(ACTIVE_CTX)) {
     await checkForthConnectionState();
+  }
+  // AgencyZoom: probe always while gated on (the Settings card shows on any
+  // page), never for prod customers until launch.
+  POPUP_ENV = await getEnvOverride();
+  if (agencyzoomL3Enabled()) {
+    await checkAgencyZoomConnectionState();
   }
 
   // 4. Apply context-aware visibility

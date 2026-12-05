@@ -1,0 +1,364 @@
+<?php
+// server/public/api/crm/agencyzoom/agencyzoom_call_logger.php
+//
+// Logs each PhoneBurner call back to AgencyZoom (GH #277). Called from
+// webhooks/call_done.php when crm_name === 'agencyzoom'. Sessions still launch
+// from the L2 task-list scan (dialsession_from_scan.php, contacts_map keyed by
+// lead id); this only runs for reps who connected AgencyZoom in Settings.
+//
+// In AgencyZoom a call activity IS a task of type "call", so per call:
+//   1. This session already picked/created a task for this lead (the rep is
+//      dialing the lead's 2nd or 3rd number) → add this call to THAT task.
+//      One task per lead per session, however many numbers get dialed.
+//   2. Else: the lead's OLDEST open call task due today or earlier and assigned
+//      to this rep → add the call, then complete it.
+//   3. Else: create a new "Call" task with the call block and complete it.
+// Every outcome closes the task (no-answer included); the outcome is written
+// in the block. See agencyzoom_helpers.php for the API gotchas.
+//
+// Durability: the chosen task is checkpointed in the task doc BEFORE any write,
+// a task is completed only after its comments landed, and an unfinished
+// completion is retried on every later touch. A transient AgencyZoom failure
+// (5xx/429/timeout/refresh hiccup) queues the call (azcall_*.json in the
+// transcript store) for scripts/cron/agencyzoom_call_retry.php: 5m, 15m, 1h.
+// Re-running is idempotent: the block is keyed by PB's call_id.
+//
+// Webhook context: must never api_error()/exit non-200 (PhoneBurner would
+// retry and double-log). Failures are logged with AgencyZoom's own error text.
+
+require_once __DIR__ . '/agencyzoom_helpers.php';
+
+const AZ_CALL_RETRY_BACKOFF = [300, 900, 3600];
+
+/**
+ * @param array  $state    Session state (client_id, session_token, contacts_map)
+ * @param array  $payload  Raw call_done webhook payload from PhoneBurner
+ * @param array  $lastCall Parsed call data (status, duration, connected, call_id)
+ * @param string $status   PB disposition status text (e.g. "No Answer")
+ */
+function agencyzoom_log_call(array $state, array $payload, array $lastCall, string $status): void {
+  $clientId = (string)($state['client_id'] ?? '');
+  $session  = (string)($state['session_token'] ?? '');
+  if ($clientId === '' || $session === '') {
+    api_log('agencyzoom_call_log.skip', ['reason' => 'no_client_or_session_in_state']);
+    return;
+  }
+
+  // Not connected = an L2-only AgencyZoom user. Nothing to do.
+  if (!is_file(agencyzoom_token_path($clientId))) return;
+
+  $leadId = agencyzoom_resolve_called_lead($state, $payload, $clientId);
+  if ($leadId === null) return; // logged inside
+
+  $callId    = is_scalar($lastCall['call_id'] ?? null) ? (string)$lastCall['call_id'] : '';
+  $connected = strtolower((string)($payload['connected'] ?? '0')) === '1';
+  $input = [
+    'client_id'     => $clientId,
+    'doc_key'       => az_task_doc_key($session, $leadId),
+    'lead_id'       => $leadId,
+    'call_key'      => 'call:' . ($callId !== '' ? $callId : bin2hex(random_bytes(6))),
+    'status'        => $status,
+    'duration'      => (int)($lastCall['duration'] ?? 0),
+    'start_time'    => (string)($payload['start_time'] ?? ''),
+    // PB only provides a public recording for connected calls.
+    'recording_url' => $connected ? (string)($payload['recording_url_public'] ?? '') : '',
+    'notes'         => array_values(array_filter(array_map(
+      fn($n) => is_scalar($n) ? trim((string)$n) : '',
+      is_array($payload['call_notes'] ?? null) ? $payload['call_notes'] : []
+    ), 'strlen')),
+  ];
+
+  // Register the transcript target FIRST: the transcript webhook can arrive
+  // while our AgencyZoom writes (or a queued retry) are still pending. If the
+  // task doc isn't ready yet the transcript logger fails and the transcript
+  // retry queue tries again later.
+  $txKey = transcript_dial_target_key($callId !== '' ? $callId : null, $session);
+  if ($txKey !== null) {
+    transcript_target_store($txKey, [
+      'provider'  => 'agencyzoom',
+      'client_id' => $clientId,
+      'lead_id'   => $leadId,
+      'doc_key'   => $input['doc_key'],
+      'call_key'  => $input['call_key'],
+      // Bound to this session; transcript_done.php checks the same token.
+      's_hash'    => hash('sha256', $session),
+    ]);
+  }
+
+  if (agencyzoom_apply_call($input) === 'retry') {
+    agencyzoom_call_retry_store($input);
+  }
+}
+
+/**
+ * Do (or finish) logging one call. Safe to re-run with the same input.
+ * Returns 'done', 'retry' (transient failure — queue it) or 'skip' (nothing
+ * more can be done: disconnected, needs reconnect, unrecoverable).
+ */
+function agencyzoom_apply_call(array $in): string {
+  $clientId = (string)$in['client_id'];
+  $leadId   = (string)$in['lead_id'];
+  $docKey   = (string)$in['doc_key'];
+  $log = [
+    'client_id_hash' => substr(hash('sha256', $clientId), 0, 12),
+    'lead_id'        => (int)$leadId,
+    'pb_status'      => (string)$in['status'],
+  ];
+
+  $reason = null;
+  $jwt = az_get_access_token($clientId, $reason);
+  if ($jwt === null) {
+    api_log('agencyzoom_call_log.skip', $log + ['reason' => 'no_token:' . $reason]);
+    return $reason === 'refresh_failed' ? 'retry' : 'skip';
+  }
+  $assigneeId = az_ensure_assignee_id($clientId, $jwt);
+
+  $block = [
+    'key'  => (string)$in['call_key'],
+    'html' => az_build_call_block([
+      'status'        => (string)$in['status'],
+      'duration'      => (int)$in['duration'],
+      'start_time'    => (string)$in['start_time'],
+      'recording_url' => (string)$in['recording_url'],
+      'notes'         => (array)$in['notes'],
+    ]),
+  ];
+
+  $r = az_with_lead_lock($clientId, $leadId, function () use ($in, $jwt, $leadId, $docKey, $assigneeId, $block, $log) {
+    $doc = az_task_doc_load($docKey);
+    $path = 'appended_same_session';
+    $justCreated = false;
+
+    if (!is_array($doc) || empty($doc['task_id'])) {
+      list($code, $tasks, $raw, $info) = az_http('GET', 'leads/' . $leadId . '/tasks', null, $jwt);
+      if ($code !== 200 || !is_array($tasks)) {
+        // Don't fall through to creating a task: if the read failed we can't
+        // know there's no open one, and we'd leave it open AND add a duplicate.
+        az_log_failure('agencyzoom_call_log.tasks_read_error', $info, $tasks, $log);
+        return ['path' => 'tasks_read_failed', 'result' => 'retry', 'task_id' => null];
+      }
+      $picked = az_pick_task($tasks, $assigneeId, az_today_ymd((string)$in['start_time']));
+
+      if ($picked !== null) {
+        $path = 'closed_existing';
+        $doc = [
+          'lead_id'       => $leadId,
+          'task_id'       => (int)$picked['id'],
+          'task_source'   => 'existing',
+          'original_html' => (string)($picked['comments'] ?? ''),
+          // Baseline for az_write_task's "did the rep edit it?" check, so even
+          // a retried first write never overwrites edits made in between.
+          'last_render'   => (string)($picked['comments'] ?? ''),
+          'blocks'        => [],
+          'completed'     => false,
+        ];
+      } else {
+        $path = 'created';
+        $doc = [
+          'lead_id'       => $leadId,
+          'task_source'   => 'created',
+          'original_html' => '',
+          'blocks'        => [$block],
+          'completed'     => false,
+        ];
+        $body = [
+          'title'        => 'Call',
+          'type'         => 'call',
+          'leadId'       => (int)$leadId,
+          'comments'     => az_render_task_comments($doc),
+          // PB's start_time is the rep's local time, the clock AgencyZoom shows.
+          'dueDatetime'  => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', (string)$in['start_time'])
+            ? (string)$in['start_time']
+            : (new DateTimeImmutable('now', new DateTimeZone('America/Los_Angeles')))->format('Y-m-d H:i:s'),
+          'timeSpecific' => true,
+        ];
+        if ($assigneeId !== null) $body['assigneeId'] = $assigneeId;
+        list($code, $json, $raw, $info) = az_http('POST', 'tasks', $body, $jwt);
+        $newId = ($code >= 200 && $code < 300 && is_array($json)) ? (int)($json['id'] ?? 0) : 0;
+        if ($newId <= 0) {
+          az_log_failure('agencyzoom_call_log.task_create_error', $info, $json, $log);
+          // A 4xx won't get better on retry; anything else might.
+          $permanent = $code >= 400 && $code < 500 && $code !== 429;
+          return ['path' => 'create_failed', 'result' => $permanent ? 'skip' : 'retry', 'task_id' => null];
+        }
+        $doc['task_id'] = $newId;
+        $doc['last_render'] = $body['comments'];
+        $justCreated = true;
+      }
+
+      // Checkpoint the chosen task before anything else can fail, so a retry
+      // (or the lead's next number) reuses it instead of closing another.
+      if (!az_task_doc_save($docKey, $doc)) {
+        // Without the doc a retry would pick/create a second task. Existing:
+        // nothing written yet, so retrying is safe. Created: the call is
+        // already on AgencyZoom, so finish it now (complete) and stop.
+        if ($justCreated) agencyzoom_complete_task($jwt, (int)$doc['task_id'], $log);
+        return ['path' => $path . '_doc_save_failed', 'result' => $justCreated ? 'skip' : 'retry', 'task_id' => $doc['task_id']];
+      }
+    }
+
+    // Add this call's block (no-op for a task we just created with it).
+    if (!$justCreated && az_doc_find_block($doc, $block['key']) === null) {
+      $doc = az_doc_upsert_block($doc, $block);
+      if (!az_write_task($jwt, $doc, $block['html'], $log)) {
+        // Remove the unwritten block so the retry writes it (not a no-op).
+        $doc['blocks'] = array_values(array_filter($doc['blocks'], fn($b) => ($b['key'] ?? null) !== $block['key']));
+        az_task_doc_save($docKey, $doc);
+        return ['path' => $path . '_write_failed', 'result' => 'retry', 'task_id' => $doc['task_id']];
+      }
+      az_task_doc_save($docKey, $doc);
+    }
+
+    // Close it only now that the call is on it; finishes a completion an
+    // earlier attempt couldn't.
+    if (empty($doc['completed'])) {
+      if (!agencyzoom_complete_task($jwt, (int)$doc['task_id'], $log)) {
+        return ['path' => $path . '_complete_failed', 'result' => 'retry', 'task_id' => $doc['task_id']];
+      }
+      $doc['completed'] = true;
+      az_task_doc_save($docKey, $doc);
+    }
+    return ['path' => $path, 'result' => 'done', 'task_id' => $doc['task_id']];
+  });
+
+  api_log('agencyzoom_call_log', $log + [
+    'path'          => $r['path'],
+    'result'        => $r['result'],
+    'task_id'       => $r['task_id'],
+    'has_recording' => strpos($block['html'], 'Listen to recording') !== false,
+    'has_notes'     => !empty($in['notes']),
+    'has_assignee'  => $assigneeId !== null,
+  ]);
+  return $r['result'];
+}
+
+/** PUT tasks/{id}/completed. Returns true on success. */
+function agencyzoom_complete_task(string $jwt, int $taskId, array $logCtx): bool {
+  list($code, $json, $raw, $info) = az_http('PUT', 'tasks/' . $taskId . '/completed', null, $jwt);
+  $ok = $code >= 200 && $code < 300 && is_array($json) && !empty($json['result']);
+  if (!$ok) az_log_failure('agencyzoom_call_log.complete_error', $info, $json, $logCtx + ['task_id' => $taskId]);
+  return $ok;
+}
+
+// ---------------------------------------------------------------------------
+// Retry queue (azcall_*.json in the transcript store: 0600, outside the
+// webroot, swept after 7 days with everything else there)
+// ---------------------------------------------------------------------------
+
+function agencyzoom_call_retry_path(array $in): ?string {
+  $name = 'azcall_' . substr(hash('sha256', (string)$in['doc_key'] . '|' . (string)$in['call_key']), 0, 40) . '.json';
+  return safe_file_path(transcripts_dir(), $name);
+}
+
+function agencyzoom_call_retry_store(array $in, int $attempts = 0): void {
+  $path = agencyzoom_call_retry_path($in);
+  try {
+    if ($path === null) throw new Exception('bad path');
+    atomic_write_json($path, [
+      'input'    => $in,
+      'attempts' => $attempts,
+      'next_at'  => time() + AZ_CALL_RETRY_BACKOFF[min($attempts, count(AZ_CALL_RETRY_BACKOFF) - 1)],
+    ]);
+  } catch (\Throwable $e) {
+    _pb_write_api_log('agencyzoom_call_retry.store_failed', ['message' => $e->getMessage()]);
+  }
+}
+
+/** Run due call retries (scripts/cron/agencyzoom_call_retry.php). */
+function agencyzoom_call_retry_run(?int $now = null): array {
+  $now = $now ?? time();
+  $stats = ['ok' => 0, 'failed' => 0, 'gave_up' => 0, 'dropped' => 0];
+  foreach (glob(transcripts_dir() . '/azcall_*.json') ?: [] as $file) {
+    $item = json_decode((string)@file_get_contents($file), true);
+    if (!is_array($item) || !is_array($item['input'] ?? null)) { @unlink($file); continue; }
+    if ((int)($item['next_at'] ?? 0) > $now) continue;
+
+    $res = agencyzoom_apply_call($item['input']);
+    $attempts = (int)($item['attempts'] ?? 0) + 1;
+    if ($res === 'done') { @unlink($file); $stats['ok']++; continue; }
+    if ($res === 'skip') { @unlink($file); $stats['dropped']++; continue; }
+    if ($attempts >= count(AZ_CALL_RETRY_BACKOFF)) {
+      @unlink($file);
+      $stats['gave_up']++;
+      _pb_write_api_log('agencyzoom_call_retry.gave_up', [
+        'client_id_hash' => substr(hash('sha256', (string)$item['input']['client_id']), 0, 12),
+        'lead_id'        => (int)$item['input']['lead_id'],
+        'attempts'       => $attempts,
+      ]);
+      continue;
+    }
+    $item['attempts'] = $attempts;
+    $item['next_at']  = $now + AZ_CALL_RETRY_BACKOFF[$attempts];
+    try { atomic_write_json($file, $item); } catch (\Throwable $e) {}
+    $stats['failed']++;
+  }
+  return $stats;
+}
+
+/**
+ * Find the AgencyZoom lead id this call was for. contacts_map is keyed by lead
+ * id (the scanner's crm_identifier). Only external_crm_data rows whose crm_name
+ * is "agencyzoom" count: a PB contact can carry another CRM's id that happens
+ * to collide with a lead id in this session. PB includes external_crm_data on
+ * contact_displayed but not reliably on call_done, so: external_crm_data →
+ * external_id → PB contact lookup (see reference_pb_webhook_contact_id_lookup).
+ * Returns the numeric lead id, or null (logged).
+ */
+function agencyzoom_resolve_called_lead(array $state, array $payload, string $clientId): ?string {
+  $contactsMap = is_array($state['contacts_map'] ?? null) ? $state['contacts_map'] : [];
+  $pick = function ($ecd) use ($contactsMap): ?string {
+    if (!is_array($ecd)) return null;
+    foreach ($ecd as $row) {
+      if (!is_array($row) || strtolower(trim((string)($row['crm_name'] ?? ''))) !== 'agencyzoom') continue;
+      $id = trim((string)($row['crm_id'] ?? ''));
+      if ($id !== '' && isset($contactsMap[$id])) return $id;
+    }
+    return null;
+  };
+
+  $found = null;
+  foreach ([
+    $payload['external_crm'] ?? null,
+    $payload['external_crm_data'] ?? null,
+    $payload['contact']['external_crm'] ?? null,
+    $payload['contact']['external_crm_data'] ?? null,
+  ] as $ecd) {
+    $found = $pick($ecd);
+    if ($found !== null) break;
+  }
+
+  if ($found === null) {
+    $pbUserId = trim((string)($payload['contact']['user_id'] ?? ''));
+    $pat = $pbUserId !== '' ? load_pb_token($clientId) : null;
+    if ($pat) {
+      // call_done often lacks external_crm_data, so this lookup is a common
+      // path: one quick retry on a transient failure rather than lose the call.
+      list($pbInfo, $pbContact) = pb_api_call($pat, 'GET', '/contacts/' . rawurlencode($pbUserId));
+      $pbCode = (int)($pbInfo['http_code'] ?? 0);
+      if ($pbCode === 0 || $pbCode === 429 || $pbCode >= 500) {
+        sleep(1);
+        list($pbInfo, $pbContact) = pb_api_call($pat, 'GET', '/contacts/' . rawurlencode($pbUserId));
+      }
+      if ((int)($pbInfo['http_code'] ?? 0) === 200 && is_array($pbContact)) {
+        $found = $pick($pbContact['external_crm_data'] ?? $pbContact['external_crm'] ?? null);
+      } else {
+        $fail = describe_api_failure($pbInfo, $pbContact);
+        _pb_write_api_log('agencyzoom_call_log.pb_lookup.error', [
+          'status'       => $fail['status'],
+          'provider_msg' => $fail['message'],
+          'body_snippet' => $fail['body_snippet'],
+          'curl_error'   => $fail['curl_error'],
+        ]);
+      }
+    }
+  }
+
+  if ($found === null || !ctype_digit($found)) {
+    api_log('agencyzoom_call_log.skip', [
+      'reason'   => $found === null ? 'contact_not_in_contacts_map' : 'non_numeric_lead_id',
+      'map_keys' => count($contactsMap),
+    ]);
+    return null;
+  }
+  return $found;
+}

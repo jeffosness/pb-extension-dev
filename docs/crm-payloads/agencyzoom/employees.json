@@ -1,0 +1,16 @@
+[
+    {
+        "id": 999999,
+        "firstname": "Xxxxx",
+        "lastname": "Xxxxxxxx",
+        "email": "xxxxxxxxxxxxx99@xxxxx.xxx",
+        "phone": "(999) 999-9999",
+        "isProducer": true,
+        "isActive": true,
+        "isOwner": true,
+        "userId": 999999,
+        "avatar": "xxxxx://xxxxxx.xxxxxxxxxx.xxx/xxxxxx/xxxx/99/99/x999999.xxx",
+        "externalSystem": "",
+        "externalIds": []
+    }
+]

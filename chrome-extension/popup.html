@@ -465,6 +465,29 @@
           <button id="forth-save-credentials" class="primary mt-8">Connect Forth</button>
         </div>
 
+        <!-- AgencyZoom call logging (GH #277). Launching stays on the Scan &
+             Launch card below; connecting only turns on logging calls back to
+             AgencyZoom tasks. The password is used once to sign in; only the
+             resulting tokens are kept. -->
+        <div id="agencyzoom-connect-card" class="card hidden">
+          <div class="card-title">Log calls to AgencyZoom</div>
+          <div id="agencyzoom-reconnect-note" class="help-text hidden">
+            <strong>Your AgencyZoom login expired.</strong> Sign in again to keep logging calls.
+          </div>
+          <div class="help-text">
+            Sign in once and every call closes the lead's oldest open call task
+            in AgencyZoom with the result, recording link and AI summary. If
+            there's no open call task, a completed Call task is added. We never
+            store your password.
+          </div>
+          <label for="agencyzoom-username" class="mt-8">AgencyZoom email</label>
+          <input type="email" id="agencyzoom-username" placeholder="you@agency.com" autocomplete="username" spellcheck="false" />
+          <label for="agencyzoom-password" class="mt-6">AgencyZoom password</label>
+          <input type="password" id="agencyzoom-password" placeholder="Password" autocomplete="current-password" spellcheck="false" />
+          <div id="agencyzoom-connect-status" class="status mt-4"></div>
+          <button id="agencyzoom-save-credentials" class="primary mt-8">Connect AgencyZoom</button>
+        </div>
+
         <!-- Current Page (hidden on Level 3) -->
         <div id="card-current-page" class="card">
           <div class="card-title">Current Page</div>
@@ -734,6 +757,18 @@
             for this browser session.
           </div>
           <button id="forth-disconnect" class="danger">Disconnect Forth</button>
+        </div>
+
+        <!-- AgencyZoom Settings (only when AgencyZoom call logging is connected) -->
+        <div id="agencyzoom-settings-card" class="card hidden">
+          <div class="card-title">AgencyZoom Connection</div>
+          <div id="agencyzoom-settings-status" class="status"></div>
+          <div class="help-text mt-10">
+            Disconnecting deletes your saved AgencyZoom login from our server and
+            stops calls logging to AgencyZoom. You can still launch dial sessions
+            from your task list.
+          </div>
+          <button id="agencyzoom-disconnect" class="danger">Disconnect AgencyZoom</button>
         </div>
 
         <div class="card">
