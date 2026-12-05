@@ -87,6 +87,7 @@ if (!is_array($payload)) {
     echo json_encode(['ok' => false, 'error' => 'invalid_json']);
     exit;
 }
+pb_dev_payload_capture('softphone_call_done', $payload); // dev only, values masked
 
 // ── Extract fields from the payload (real shape captured in file header) ────
 // Non-PII: identity fields (crm_id, crm_name, pb_user_id), timing (duration,
@@ -238,6 +239,18 @@ try {
                             $completed = forth_log_ctc_call(
                                 $intentClientId,
                                 $logCid,
+                                $payload,
+                                (string)$status
+                            );
+                            break;
+                        case 'agencyzoom':
+                            // Closes the lead's oldest open call task (or creates
+                            // one) with the call block. crm_id = AgencyZoom lead id.
+                            require_once __DIR__ . '/../api/crm/agencyzoom/agencyzoom_call_logger.php';
+                            $logLead = ($crmId !== null && ctype_digit((string)$crmId)) ? (string)$crmId : $intentCrmId;
+                            $completed = agencyzoom_log_ctc_call(
+                                $intentClientId,
+                                $logLead,
                                 $payload,
                                 (string)$status
                             );

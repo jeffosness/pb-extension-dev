@@ -634,6 +634,7 @@ the API does the writes. Don't add scraped fallbacks for anything the API covers
   a marker AgencyZoom can search on; one duplicate entry beats a lost call log.
 - **No revoke:** `POST auth/logout` returns 200 but both tokens keep working, so
   Disconnect just deletes our only copy.
+- **Click-to-call** (dev-gated by `agencyzoomCtcEnabled()` in background.js): `pbCtcFindAgencyZoom()` in content.js puts pills on the Leads list (`tr[data-id] a[href^="tel:"]`), the Tasks list (bare-text phone cell, lead id from the row's `/lead/index?id=` link) and the lead page (`#leadInformation .table-clean li` "Phone" / "Secondary Phone"). Bare text is wrapped once in `span.pb-ctc-num` so the pill sits inside the cell. Not yet: the lead drawer (editable `<input id="customerreferral-phone">`). A dispositioned call runs `agencyzoom_log_ctc_call()`: same engine and rules, with one task closed per call (the task doc is keyed by the softphone call_id). The transcript comes via `softphone_transcript.php`.
 - **Out of scope (v1):** customers (`customerType: "customer"`; the scanner
   only reads lead rows), uploading recordings (we link PB's
   `recording_url_public`), lead status/stage changes.

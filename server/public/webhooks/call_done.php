@@ -92,6 +92,7 @@ api_log('call_done', [
     'duration'     => $payload['duration'] ?? null,
     'has_agent'    => isset($payload['agent']),
 ]);
+pb_dev_payload_capture('call_done', $payload); // dev only, values masked
 if (!is_array($payload)) {
     http_response_code(400);
     echo 'Invalid JSON';

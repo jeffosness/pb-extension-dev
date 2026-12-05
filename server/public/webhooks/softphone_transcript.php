@@ -85,7 +85,8 @@ api_log('softphone_transcript', [
     'segment_count' => count($segments),
 ]);
 
-if ($crmName !== 'forth') {
+// CRMs whose click-to-call logger stores a softphone transcript target.
+if (!in_array($crmName, ['forth', 'agencyzoom'], true)) {
     api_log('softphone_transcript.skip', ['reason' => 'crm_not_enabled', 'crm_name' => $crmName]);
     $respond();
 }
@@ -94,14 +95,15 @@ if (!is_string($callId) || $callId === '' || $transcriptId === '') {
     $respond();
 }
 
-// The target was written by forth_log_ctc_call() when the call itself logged.
+// The target was written by the CRM's CTC logger (forth_log_ctc_call /
+// agencyzoom_log_ctc_call) when the call itself logged.
 // Must be a softphone target for the SAME contact the signed payload names.
 $target = transcript_target_load($callId);
 if (!is_array($target) || ($target['source'] ?? '') !== 'softphone') {
     api_log('softphone_transcript.skip', ['reason' => 'no_target_for_call', 'call_id' => $callId]);
     $respond();
 }
-if ($crmId === '' || (string)($target['forth_cid'] ?? '') !== $crmId) {
+if ($crmId === '' || (string)($target['crm_id'] ?? $target['forth_cid'] ?? '') !== $crmId) {
     api_log('softphone_transcript.skip', ['reason' => 'contact_mismatch', 'call_id' => $callId]);
     $respond();
 }

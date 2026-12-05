@@ -104,6 +104,18 @@ const tabContexts = {}; // { [tabId]: { crmId, crmName, level, host, path } }
 // record id — they just can't log the call back).
 const CTC_SUPPORTED_CRMS = ["hubspot", "forth"];
 
+// AgencyZoom click-to-call (GH #277) gate. Pills on the Leads list, Tasks list
+// and lead page; a dispositioned call closes the lead's oldest open call task
+// (agencyzoom_log_ctc_call). TO LAUNCH: return true together with the popup's
+// agencyzoomL3Enabled() once the agencyzoom server code is on prod.
+function agencyzoomCtcEnabled() {
+  return CURRENT_ENV === "dev";
+}
+
+function ctcSupportedCrms() {
+  return agencyzoomCtcEnabled() ? CTC_SUPPORTED_CRMS.concat(["agencyzoom"]) : CTC_SUPPORTED_CRMS;
+}
+
 // Map a CRM object type to the PhoneBurner crm_name used in external_crm_data.
 // Mirrors the dial-session convention (see pb_dialsession_selection.php):
 // HubSpot contact → "hubspot", company → "hubspotcompany", deal → "hubspotdeal".
@@ -1832,7 +1844,7 @@ async function maybeActivateCtcInTab(tabId, url) {
   try {
     if (!ctcShouldShowPills()) return; // env gate OR user toggle off
     const ctx = detectCrmFromUrl(url || "");
-    if (!CTC_SUPPORTED_CRMS.includes(ctx.crmId) || !ctx.host) return;
+    if (!ctcSupportedCrms().includes(ctx.crmId) || !ctx.host) return;
     const granted = await chrome.permissions.contains({
       origins: [`https://${ctx.host}/*`],
     });

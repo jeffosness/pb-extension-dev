@@ -2552,9 +2552,122 @@ function pbCtcFindForth() {
   return out;
 }
 
+// AgencyZoom click-to-call finder (GH #277). DOM verified 2026-12-05 from
+// Jeff's DevTools captures; AgencyZoom is server-rendered (no React), so the
+// pills don't get relocated. Three screens, recordId = the AgencyZoom LEAD id:
+//
+//   Leads list  /referral/report   <tr data-id="{leadId}" data-phone="…">
+//                                    … <td><a href="tel:(716) 293-2368">(716) 293-2368</a></td>
+//   Tasks list  /task/list         <table id="taskTable"><tr> … <a href="/lead/index?id={leadId}">Name</a>
+//                                    … <td>(402) 226-6458</td>   (bare text)
+//   Lead page   /lead/index?id={leadId}
+//               #leadInformation .table-clean li → <span>Phone</span><span>(402) 226-6458</span>
+//                                                  (and "Secondary Phone")
+//
+// The pill goes right AFTER the returned element. For bare text (task cell,
+// lead-page value span) we wrap the number once in an inline
+// <span class="pb-ctc-num"> so the pill sits inside the cell/span; a button
+// placed after a <td> would break the table.
+// Not covered yet: the lead drawer (editable <input id="customerreferral-phone">).
+// The WHOLE text must be a US phone number in a normal format, e.g.
+// "(402) 226-6458", "402-226-6458", "+1 402 226 6458". "Contains 10 digits" is
+// not enough: a date like "1/1/2026, 12:00am" or a task title can carry digits.
+var PB_CTC_AZ_PHONE_RE = /^(?:\+?1[\s.\-]*)?\(?\d{3}\)?[\s.\-]*\d{3}[\s.\-]*\d{4}$/;
+function pbCtcAzIsPhone(text) {
+  return PB_CTC_AZ_PHONE_RE.test((text || "").trim());
+}
+
+function pbCtcAzWrapNumber(container) {
+  var existing = container.querySelector(":scope > span.pb-ctc-num");
+  if (existing) return existing;
+  var text = (container.textContent || "").trim();
+  if (!pbCtcAzIsPhone(text)) return null;
+  var span = document.createElement("span");
+  span.className = "pb-ctc-num";
+  span.textContent = text;
+  container.textContent = "";
+  container.appendChild(span);
+  return span;
+}
+
+function pbCtcFindAgencyZoom() {
+  var out = [];
+  try {
+    var path = window.location.pathname || "";
+
+    // Leads list: every tel: link inside a row that carries data-id.
+    var telLinks = document.querySelectorAll('tr[data-id] a[href^="tel:"]');
+    for (var i = 0; i < telLinks.length; i++) {
+      var a = telLinks[i];
+      if (!pbCtcAzIsPhone(a.textContent)) continue;
+      var leadId = (a.closest("tr[data-id]").getAttribute("data-id") || "").trim();
+      out.push({
+        el: a,
+        number: pbCtcNormalizePhone(a.textContent),
+        recordId: /^\d+$/.test(leadId) ? leadId : null,
+        objectType: "lead",
+      });
+    }
+
+    // Tasks list: the lead link and a bare-text phone cell in the same row.
+    if (path.indexOf("/task/list") === 0) {
+      var rows = document.querySelectorAll("#taskTable tbody tr");
+      for (var r = 0; r < rows.length; r++) {
+        var leadLink = rows[r].querySelector('a[href^="/lead/index?id="]');
+        var m = leadLink && (leadLink.getAttribute("href") || "").match(/id=(\d+)/);
+        if (!m) continue;
+        var cells = rows[r].children;
+        for (var c = 0; c < cells.length; c++) {
+          var cell = cells[c];
+          // Our wrapper from a previous pass, else a bare-text cell (no child
+          // elements) holding exactly a phone number. The due-date cell
+          // ("08/10/2026, 12:00am") has 12 digits, so it never matches.
+          var wrap = cell.querySelector(":scope > span.pb-ctc-num");
+          if (!wrap) {
+            if (cell.children.length) continue;
+            wrap = pbCtcAzWrapNumber(cell);
+          }
+          if (!wrap) continue;
+          out.push({
+            el: wrap,
+            number: pbCtcNormalizePhone(wrap.textContent),
+            recordId: m[1],
+            objectType: "lead",
+          });
+          break; // one phone column per task row
+        }
+      }
+    }
+
+    // Lead page: "Phone" and "Secondary Phone" rows in Lead Information.
+    var pageLead = path.indexOf("/lead/index") === 0
+      ? (window.location.search.match(/[?&]id=(\d+)/) || [])[1]
+      : null;
+    if (pageLead) {
+      var items = document.querySelectorAll("#leadInformation .table-clean li");
+      for (var k = 0; k < items.length; k++) {
+        var spans = items[k].querySelectorAll(":scope > span");
+        if (spans.length < 2) continue;
+        var label = (spans[0].textContent || "").trim().toLowerCase();
+        if (label !== "phone" && label !== "secondary phone") continue;
+        var valueWrap = pbCtcAzWrapNumber(spans[1]);
+        if (!valueWrap) continue;
+        out.push({
+          el: valueWrap,
+          number: pbCtcNormalizePhone(valueWrap.textContent),
+          recordId: pageLead,
+          objectType: "lead",
+        });
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+
 var PB_CTC_FINDERS = {
   hubspot: pbCtcFindHubspot,
   forth: pbCtcFindForth,
+  agencyzoom: pbCtcFindAgencyZoom,
 };
 
 function pbCtcDecorate() {
