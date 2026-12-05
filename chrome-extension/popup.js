@@ -690,13 +690,13 @@ let AGENCYZOOM_STATE = { connected: false, needsReconnect: false };
 // Resolved once at popup init (getEnvOverride) so the gates below are sync.
 let POPUP_ENV = DEFAULT_ENV;
 
-// AgencyZoom call logging (GH #277) feature gate. AgencyZoom still LAUNCHES
-// through the L2 task-list scan; this gate only hides the Connect / Settings
-// cards that turn on call + transcript logging and task closing.
-// TO LAUNCH: change this to `return true;` once the agencyzoom server code is on
-// prod (prod-* tag), then bump the manifest + changelog + KB §26.
+// AgencyZoom L3 (GH #277) feature gate. LAUNCHED in v0.9.0: the Connect /
+// Settings cards that turn on call + transcript logging, task closing and
+// both-phone launches. Kept as a named gate (not inlined) so it stays
+// greppable and can be flipped back to `POPUP_ENV === "dev"` to pull the
+// feature without a full revert. Pair: agencyzoomL3Enabled() in background.js.
 function agencyzoomL3Enabled() {
-  return POPUP_ENV === "dev";
+  return true;
 }
 
 function isAgencyZoomPage(ctx) {
@@ -894,6 +894,14 @@ function applyContextVisibility(ctx, pbConnected) {
   // when not connected, or when AgencyZoom rejected our saved login.
   const azOn = agencyzoomL3Enabled();
   const azNeedsLogin = !AGENCYZOOM_STATE.connected || AGENCYZOOM_STATE.needsReconnect;
+  // AgencyZoom is Level 2 (page reading) until the rep connects it; connected
+  // reps get the API integration, so say Level 3 in the header.
+  const levelEl = $("crm-level");
+  if (levelEl && isAgencyZoomPage(ctx)) {
+    levelEl.textContent = azOn && !azNeedsLogin
+      ? "Level 3 – Full integration"
+      : "Level 2 – Optimized scraping";
+  }
   setVisible($("agencyzoom-connect-card"), azOn && isAgencyZoomPage(ctx) && azNeedsLogin);
   const azReconnectNote = $("agencyzoom-reconnect-note");
   setVisible(azReconnectNote, AGENCYZOOM_STATE.needsReconnect);

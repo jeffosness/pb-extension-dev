@@ -72,7 +72,7 @@ The extension supports two integration levels. The level determines which featur
 | "More than 500 contacts" / "Why is my session truncated" | [500-contact limit](#18-500-contact-limit) |
 | "I selected 100 but only X showed up" / "Counts vary on the same list" / "Some of my selected contacts are missing from the dial session" | [Fewer contacts than selected](#24-fewer-contacts-in-dial-session-than-selected) |
 | "The flame icon isn't showing" / "Click-to-call button missing" / "Two call buttons on every record" / "Mic prompt on click-to-call" | [Click-to-Call (HubSpot)](#25-click-to-call-hubspot) |
-| "Can I use AgencyZoom?" / "AgencyZoom tasks not dialing" / "Multiple tasks per lead" | [AgencyZoom](#26-agencyzoom) |
+| "Can I use AgencyZoom?" / "AgencyZoom calls not logging" / "Which task got closed?" / "AgencyZoom click-to-call" / "Multiple tasks per lead" | [AgencyZoom](#26-agencyzoom) |
 | "Can I use Forth?" / "Connect Forth" / "Forth API key / Key ID / Secret" / "Where do I get Forth credentials" | [Forth CRM](#27-forth-crm) |
 | "Forth calls/notes not logging" / "Forth click-to-call wrong number" / "Forth cell vs home number" | [Forth CRM](#27-forth-crm) |
 | "HubSpot phone overwritten" / "Phone field changed in HubSpot" | [HubSpot Data Sync conflict](#19-hubspot-data-sync-conflict) |
@@ -524,7 +524,7 @@ A: Over HTTPS only. OAuth tokens (HubSpot, Close, Apollo) are exchanged using st
 
 **Q: Can I delete my data?**
 A: Yes — but **disconnect before uninstalling** for a complete cleanup:
-1. In the extension popup → Settings → click **Disconnect** for each connected service (PhoneBurner, HubSpot, Close, Apollo). This clears tokens both locally and on PhoneBurner's backend.
+1. In the extension popup → Settings → click **Disconnect** for each connected service (PhoneBurner, HubSpot, Close, Apollo, Forth, AgencyZoom). This clears tokens both locally and on PhoneBurner's backend.
 2. Then uninstall the extension from `chrome://extensions`.
 
 **Dial session data** (the contact list the backend keeps so the Follow widget can show who's being called) is deleted automatically within 7 days of the session's last activity. Nothing is needed from the customer.
@@ -808,29 +808,63 @@ The very first time a customer clicks a flame icon in a new browser profile, Chr
 
 ## 26. AgencyZoom
 
-**What it is:** The extension detects AgencyZoom's task list page (`app.agencyzoom.com/task/list`) and adds a "Scan & Launch Dial Session" affordance in the popup. Reps working through their AgencyZoom task queue can launch a PhoneBurner dial session for every visible task's lead in one click.
+**What it is:** AgencyZoom works at two levels.
 
-**Key behavior:**
+- **Without connecting (Level 2):** the extension reads the AgencyZoom page you're on. On the **Tasks list** (`app.agencyzoom.com/task/list`) or the **Leads list** (`app.agencyzoom.com/referral/report`), open the popup and click **Scan & Launch Dial Session** to dial every visible lead (or only the rows you've checked).
+- **Connected (Level 3, v0.9.0+):** after the rep connects their AgencyZoom login once, every call is logged back to AgencyZoom, launches include each lead's **secondary phone**, and click-to-call buttons appear next to phone numbers. The popup header shows "Level 3 – Full integration" once connected.
 
-- **One dial-session contact per lead, not per task.** AgencyZoom shows one row per open task, so a lead with 5 open tasks shows as 5 rows. The extension collapses those to a single dial-session contact (using the lead's phone number). The customer dials the person once, not five times.
-- **If the customer checks specific task-row checkboxes** (top-left of each row) BEFORE clicking Scan & Launch, the extension only includes those rows in the scan. If nothing is checked, all visible rows are scanned.
-- **Tasks do NOT auto-complete after a call** (AgencyZoom has no public API we can use for that) — but the Follow widget lands the rep on each contact's lead page during the call, and the open task on that lead page carries **"Mark Completed"** and **"Mark Completed + Note"** buttons right on the activity. The rep clicks Mark Completed (or + Note) as the call wraps and moves on. Result: task closure fits naturally into the flow without needing to leave the record.
+### Connecting AgencyZoom
 
-**Common questions and fixes:**
+AgencyZoom doesn't offer an OAuth app, so the rep connects with their **own AgencyZoom email and password**.
+
+- **Where:** open the extension popup on any AgencyZoom page → the **Dial** tab shows a **"Log calls to AgencyZoom"** card. Enter the AgencyZoom email and password and click **Connect AgencyZoom**.
+- **The password is not stored.** It's used once to sign in to AgencyZoom; the extension's backend keeps only the access tokens AgencyZoom returns, and keeps them fresh so the rep stays connected.
+- **Use each rep's own login.** Calls are logged as the AgencyZoom user who connected, and task closing only applies to call tasks assigned to that user.
+- **Disconnect** any time: popup → **Settings** → **Disconnect AgencyZoom**. Calls stop logging to AgencyZoom; launching from the task or leads list still works.
+- **If the login expires** (for example, the rep changed their AgencyZoom password), the Settings card says so and the Dial tab shows the connect card again. Sign in again to resume logging.
+
+### What gets logged for each call
+
+In AgencyZoom a logged call is a **call task**. After each call:
+
+1. If the lead has an **open call task due today or earlier, assigned to the rep**, the **oldest** one is completed and the call details are added to it.
+2. If there isn't one, a new **"Call"** task is created and completed with the call details.
+
+The call details are: the call result (disposition), duration, call time, a **Listen to recording** link (connected calls with recording on), and any notes typed during the call. A few minutes later, if PhoneBurner call recording and transcription are on, the **AI summary and transcript** are added to the same task.
+
+- **Every call result closes the task**, including No Answer and Left Message. The result is written on the task.
+- **One task per lead per dial session.** If the rep calls a lead's second number in the same session, that call is added to the same task; a second task is not closed.
+- **Click-to-call** closes one task per call, using the same rules.
+- **Notes typed on the task in AgencyZoom are kept.** If the rep edits the task after the call, later additions (like the transcript) go on the lead as a separate note instead of overwriting the rep's text.
+- In the AgencyZoom activity feed a completed task shows under its **due date** (this is how AgencyZoom displays completed tasks); the actual call time is in the call details.
+
+### Launching a dial session
+
+- **Tasks list** or **Leads list**: check rows to dial only those, or leave nothing checked to dial every visible row. **Dial order follows the page.**
+- **One contact per lead.** On the Tasks list a lead with several open tasks appears once in the dial session.
+- **Both phone numbers (connected reps):** the lead's primary phone is dialed first and the **secondary phone** is included as an additional number, along with the lead's address.
+
+### Click-to-call in AgencyZoom
+
+A PhoneBurner flame button appears next to phone numbers on the **Leads list**, the **Pipeline** and Leads-list lead panels (inside the Phone and Secondary Phone fields), the **Tasks list**, and **lead pages** (Phone and Secondary Phone). Clicking it dials that number through PhoneBurner, with no dial session needed, and logs the call to the lead using the same rules as above. In the lead panel, the button dials whatever number is in the field when you click, including a number you just edited. **Calls are logged to AgencyZoom only when the rep is connected**; without connecting, click-to-call still dials but nothing is written back.
+
+### Common questions and fixes
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| No "Scan & Launch" card in popup on AgencyZoom | Not on `/task/list` | The scanner only runs on the task list page. Other AgencyZoom pages (lead records, dashboards) aren't currently supported. |
-| Fewer contacts than expected in the dial session | Multiple tasks per lead got deduped (working as intended) | Explain the "one contact per lead" collapse. If customer wants every task as a separate contact, that's a feature request. |
-| Contact missing entirely | The row had no visible phone number in the Phone column | AgencyZoom shows the lead's stored phone. If the phone field is empty, we can't dial. Add a phone to the lead in AgencyZoom. |
-| Follow widget doesn't open the correct AgencyZoom lead on next contact | Fixed in v0.8.0 (the record-ID-in-query-string bug) — earlier versions had this issue | Confirm customer is on v0.8.0 or newer. |
+| No "Log calls to AgencyZoom" card | Extension older than v0.9.0, or not on an AgencyZoom page | Update to v0.9.0+ and open the popup on an `app.agencyzoom.com` page. |
+| "AgencyZoom did not accept that email and password" | Wrong email/password, or the account uses single sign-on without an AgencyZoom password | Confirm the rep can sign in at app.agencyzoom.com with that email and password. |
+| "Couldn't reach AgencyZoom just now" | AgencyZoom didn't respond | Try again in a minute. |
+| Settings says the login expired | The saved login was rejected (often after a password change) | Sign in again on the connect card. |
+| A call didn't close the task I expected | Only **call** tasks due today or earlier and **assigned to the connected rep** are closed, oldest first; otherwise a new completed "Call" task is created | Check the task's type, due date and assignee. |
+| Two numbers called on one lead closed only one task | Working as intended: one task per lead per dial session | Both calls are in that task's details. |
+| No AI summary or transcript on the task | Call recording or transcription is off in PhoneBurner, or it's still processing (it can take a few minutes) | Confirm recording and transcription are on; check again in a few minutes. |
+| No flame buttons next to phone numbers | The extension hasn't been granted access to AgencyZoom yet | Connect AgencyZoom (or launch a dial session) from the popup, which grants access, then reload the page. |
+| Click-to-call works but nothing logs in AgencyZoom | Not connected | Connect AgencyZoom from the popup. |
+| Fewer contacts than rows on the Tasks list | Several tasks for one lead collapse to one contact (intended) | Explain the one-contact-per-lead behavior. |
+| Contact missing entirely | The lead has no phone number in AgencyZoom | Add a phone to the lead in AgencyZoom. |
 
-**Escalate if:**
-- Task list has ~N visible tasks but the scan returns <<N distinct leads (dedup is over-collapsing)
-- Scan finds contacts but the dial session opens with 0 records
-- Follow widget lands on the wrong AgencyZoom lead when navigating between calls
-
-Ask for: URL of the task list (with any filter/sort visible), extension version, count expected vs. count actually in the PhoneBurner session.
+**Escalate if:** calls complete but nothing appears in AgencyZoom after confirming the rep is connected (Settings shows Connected), or a call was logged to the wrong lead. Ask for: the lead's AgencyZoom URL (with `id=`), extension version, and the approximate call time so engineering can trace it in the server logs.
 
 ---
 

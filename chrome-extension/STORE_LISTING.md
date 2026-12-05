@@ -38,7 +38,7 @@ Pick contacts from any list, saved segment, or task queue and start dialing inst
 A PhoneBurner flame icon sits next to phone numbers on your records, lists, and tasks. Click it to place — and log — a single call in seconds, perfect for quick follow-ups when you don't need a full session.
 
 • Every phone field is dialable — mobile, work, home, and custom properties
-• On HubSpot, calling a task row auto-completes the task; on Forth, click-to-call logs the call and your note to the contact
+• On HubSpot, calling a task row completes the task; on Forth and AgencyZoom, click-to-call logs the call and your note
 • Icon-only and out of your way — toggle it off anytime in Settings
 
 🔹 Never lose your place
@@ -46,7 +46,7 @@ The real-time Follow widget rides along on your CRM tab, showing the current cal
 
 ⚙️ Works Where You Already Work
 
-PhoneBurner connects deepest through full API integrations with HubSpot, Close, Apollo.io, and Forth CRM — with automatic call logging on Close and Forth. AgencyZoom, Pipedrive, and Salesforce are supported through optimized page reading, and Zoho CRM, monday.com, and other CRM sites work through generic list scanning.
+PhoneBurner connects deepest through full API integrations with HubSpot, Close, Apollo.io, Forth CRM and AgencyZoom, with call logging on Close, Forth and AgencyZoom. Pipedrive and Salesforce are supported through optimized page reading, and Zoho CRM, monday.com, and other CRM sites work through generic list scanning.
 
 The essentials by CRM:
 
@@ -54,9 +54,11 @@ The essentials by CRM:
 
 🔹 Close — Launch from contacts or leads. Calls log as Close activities and your call notes sync to the lead, with custom outcomes matched automatically. One-click OAuth.
 
-🔹 Apollo.io — Launch from the People page, or straight from sequence call tasks (filter by due today, overdue, or all open), and auto-navigate to each profile as you dial. One-click OAuth.
+🔹 Apollo.io — Launch from the People page, or straight from sequence call tasks (filter by due today, overdue, or all open), and jump to each profile as you dial. One-click OAuth.
 
 🔹 Forth CRM — Launch from a contact list or a single record, with the cell number dialed first. Calls and notes log to the contact's Call History, attributed to the rep who made the call, and click-to-call sits on every number. Connect with an API key from your Forth admin.
+
+🔹 AgencyZoom — Launch from your Tasks list or Leads list, with each lead's secondary phone included. Every call closes the lead's oldest open call task with the result, call time, recording link and your notes, and AI summaries and transcripts are added to the same task. Click-to-call sits next to phone numbers on the Leads list, Pipeline, Tasks list and lead pages. Connect once with your AgencyZoom login.
 
 ⚙️ How It Works
 
@@ -69,7 +71,7 @@ The essentials by CRM:
 🔐 Security & Privacy
 
 ✅ Your PhoneBurner token is stored server-side with strict owner-only permissions — your browser keeps only an anonymous lookup key, never the token itself
-✅ CRM connections use industry-standard OAuth (HubSpot, Close, Apollo) or a secure API key (Forth)
+✅ CRM connections use industry-standard OAuth (HubSpot, Close, Apollo), a secure API key (Forth), or your AgencyZoom login, used once to get access tokens (your password isn't stored)
 ✅ The extension only reads CRM data when you start an action — never silently in the background
 ✅ Nothing is sold or shared with third parties, and all traffic is encrypted over HTTPS
 
@@ -78,22 +80,24 @@ The essentials by CRM:
 An active PhoneBurner account is required. Start a free trial at https://phoneburner.biz/
 
 🛠️ Built For Sales Teams
-Made for SDR and BDR teams, account executives, recruiters, and anyone making high volumes of calls out of HubSpot, Close, Apollo, Forth, or another CRM.
+Made for SDR and BDR teams, account executives, recruiters, and anyone making high volumes of calls out of HubSpot, Close, Apollo, Forth, AgencyZoom, or another CRM.
 
 📌 Good To Know
 
-• The deeper integrations ask you to connect that CRM once — via OAuth (HubSpot, Close, Apollo) or an API Key ID + Secret from your admin (Forth)
+• The deeper integrations ask you to connect that CRM once — via OAuth (HubSpot, Close, Apollo), an API Key ID + Secret from your admin (Forth), or your AgencyZoom email and password (AgencyZoom)
 • Other CRMs are supported through optimized page reading when an API isn't available
 • Dial sessions support up to 500 contacts
 • Features vary slightly by CRM
 
-🆕 What's New in v0.8.9
+🆕 What's New in v0.9.0
 
-🧭 Move freely during a dial session — click anywhere in your CRM (other records, deals, edit pages) and Follow-me won't pull you back. Your tab moves only when PhoneBurner shows the next contact, so finish up with the current contact before you disposition the call.
+🛡️ AgencyZoom is now a full integration. Connect your AgencyZoom login once, and every call is logged for you: the lead's oldest open call task is closed with the result, call time, recording link and your notes.
 
-🏠 Contact addresses now come over to PhoneBurner when you launch from HubSpot, Close, Apollo or Forth.
+📝 AI call summaries and transcripts are added to the same AgencyZoom task (requires PhoneBurner call recording and transcription).
 
-📝 Call transcripts and AI summaries are added automatically to Close call activities and Forth contacts (requires PhoneBurner call recording and transcription).
+📞 Click-to-call next to phone numbers on the AgencyZoom Leads list, Pipeline, Tasks list and lead pages.
+
+☎️ Launch from the AgencyZoom Leads list or Tasks list, and each lead's secondary phone number comes along too.
 
 ---
 

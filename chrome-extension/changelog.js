@@ -16,6 +16,15 @@
 //   }
 
 const PB_CHANGELOG = {
+  "0.9.0": {
+    title: "What's New in v0.9.0",
+    items: [
+      "AgencyZoom: connect your AgencyZoom login once (Settings card on any AgencyZoom page) and every call is logged for you: the lead's oldest open call task is closed with the result, call time, recording link and your notes",
+      "AgencyZoom: AI call summaries and transcripts are added to the same task (requires PhoneBurner call recording and transcription)",
+      "AgencyZoom: click-to-call buttons next to phone numbers on the Leads list, Pipeline, Tasks list and lead pages",
+      "AgencyZoom: launch from the Leads list or the Tasks list, and each lead's secondary phone number comes along too"
+    ]
+  },
   "0.8.9": {
     title: "What's New in v0.8.9",
     items: [
