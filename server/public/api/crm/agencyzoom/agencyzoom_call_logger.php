@@ -290,8 +290,10 @@ function agencyzoom_apply_call(array $in): string {
     return ['path' => $path, 'result' => 'done', 'task_id' => $doc['task_id']];
   });
 
+  // 'outcome', not 'path': api_log() adds its own `path` (the request URL),
+  // which overwrote ours in the 2026-12-05 dev logs.
   api_log('agencyzoom_call_log', $log + [
-    'path'          => $r['path'],
+    'outcome'       => $r['path'],
     'result'        => $r['result'],
     'task_id'       => $r['task_id'],
     'has_recording' => strpos($block['html'], 'Listen to recording') !== false,
