@@ -86,7 +86,7 @@
 
   <main class="container">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: June 2026</p>
+    <p class="updated">Last updated: December 2026</p>
 
     <h2>Overview</h2>
     <p>The PhoneBurner Dial Session Companion Chrome Extension helps PhoneBurner customers launch PhoneBurner dial sessions from supported CRM platforms and follow calls in real time. The extension runs only when a user initiates an action.</p>
@@ -136,7 +136,7 @@
     <ul>
       <li><strong>Tokens (PAT and OAuth):</strong> stored on the extension's backend servers with owner-only file permissions. Not stored in your browser.</li>
       <li><strong>Browser-local data:</strong> the extension keeps an anonymous client identifier (UUID) and your user preferences (e.g., preferred phone field) in Chrome's local storage. No personally identifiable contact data is persisted in browser storage.</li>
-      <li><strong>Session data:</strong> active dial session state is temporarily stored by the extension's backend to support real-time call tracking. This includes the session's contact list and the contact details and call results PhoneBurner reports during the session (for example name, phone, email, address, call status, and call notes). For connected CRMs that support call logging, the backend also briefly keeps a small record linking a completed call to its logged CRM activity (the CRM record identifiers and the call note) so that a call transcript or AI summary, when your PhoneBurner plan produces one, can be attached to the right activity. If adding a transcript to your CRM fails, the transcript and summary are kept briefly so the backend can retry. All of this session data is deleted automatically within 7 days of the session's last activity.</li>
+      <li><strong>Session data:</strong> active dial session state is temporarily stored by the extension's backend to support real-time call tracking. This includes the session's contact list and the contact details and call results PhoneBurner reports during the session (for example name, phone, email, address, call status, and call notes). For connected CRMs that support call logging, the backend also briefly keeps a small record linking a completed call to its logged CRM activity (the CRM record identifiers and the call note) so that a call transcript or AI summary, when your PhoneBurner plan produces one, can be attached to the right activity. If adding a transcript to your CRM fails, the transcript and summary are kept briefly so the backend can retry. For AgencyZoom, which stores a call on a task whose notes the backend rewrites as later calls and transcripts arrive, the backend also keeps a copy of what it wrote to that task (call results, call notes, and any transcript or summary) so later updates don't erase earlier ones; a call that AgencyZoom couldn't accept is likewise kept briefly so it can be retried. All of this session data is deleted automatically within 7 days of the session's last activity.</li>
     </ul>
 
     <h2>What We Do Not Do</h2>

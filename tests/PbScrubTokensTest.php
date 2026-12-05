@@ -104,6 +104,19 @@ final class PbScrubTokensTest extends TestCase
     }
 
     #[Test]
+    public function scrubs_agencyzoom_token_keys_and_bare_jwts(): void
+    {
+        $jwt = 'eyJ0eXAiOiJKV1Qi.eyJzdWIiOiJNVGs1TlRVMCJ9.abcDEF123_-xyz';
+        $out = _pb_scrub_tokens('{"jwt":"' . $jwt . '","refreshToken":"opaque-refresh-value"}');
+        $this->assertStringNotContainsString($jwt, $out);
+        $this->assertStringNotContainsString('opaque-refresh-value', $out);
+
+        $out = _pb_scrub_tokens('upstream said: token ' . $jwt . ' expired');
+        $this->assertStringNotContainsString($jwt, $out);
+        $this->assertStringContainsString('[REDACTED_JWT]', $out);
+    }
+
+    #[Test]
     public function does_not_scrub_short_bearer_tokens(): void
     {
         // Regex requires 20+ chars after prefix to avoid false positives on

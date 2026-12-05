@@ -564,6 +564,76 @@ User selects list → HS_LAUNCH_FROM_LIST → pb_dialsession_from_list.php
 
 ---
 
+## AgencyZoom-specific reference
+
+> Verified against a live test agency 2026-12-04 (GH #277). Spec:
+> `https://api.agencyzoom.com/openapi/agencyzoom.yaml`. Scrubbed response
+> examples: [`docs/crm-payloads/agencyzoom/`](docs/crm-payloads/agencyzoom/README.md).
+
+AgencyZoom is a **hybrid**: sessions still launch from the L2 task-list scan
+(`scanAgencyZoomTasks()` → `dialsession_from_scan.php`, `contacts_map` keyed by
+lead id), and reps who connect AgencyZoom in the popup also get calls written
+back through the API (`server/public/api/crm/agencyzoom/`). This is the one
+place an L3 provider directory coexists with L2 scraping: the scan supplies IDs,
+the API does the writes. Don't add scraped fallbacks for anything the API covers.
+
+- **Auth (email + password, no OAuth app program):** `POST /v1/api/auth/login`
+  `{username, password, version: 2}` → `jwt` (24h) + `refreshToken` (7 days).
+  We keep only the tokens, never the password. `POST /v1/api/auth/refresh`
+  **rotates** the refresh token (the old one 401s), so every refresh runs under
+  a per-client flock (`az_with_token_lock`). Connect and Disconnect take the same
+  lock, so a refresh can't resurrect a deleted connection.
+  `scripts/cron/agencyzoom_token_refresh.php` runs daily and refreshes any
+  connection with under 5 days left, so idle reps stay connected. A 401 on
+  refresh marks the file `needs_reconnect` and the popup asks the rep to sign in again.
+- **Who is "me":** only the refresh token's `sub` carries the user (base64 of
+  the numeric `userId`). `GET /v1/api/employees` maps `userId` → employee `id`,
+  the id tasks use. We store it as `assignee_id` at connect time.
+- **A call activity IS a task with `taskType: "call"`.** There's no separate
+  call-log endpoint. Completing a task writes a `TASK` entry to the lead's
+  activity feed carrying the task's HTML comments.
+- **Rules per call** (`agencyzoom_call_logger.php`):
+  1. One task per lead per dial session. Later calls (the lead's other numbers)
+     append to that task.
+  2. Otherwise, the lead's **oldest** open `call` task due on or before today
+     (PB's rep-local `start_time` date) and assigned to this rep: append the
+     call block, then complete it.
+  3. Otherwise, create a `call` task with the block and complete it.
+  Every outcome closes the task; the outcome is written in the block.
+- **Never read comments back through `GET /tasks/{id}`:** it strips the HTML.
+  Read the original once from `GET /leads/{id}/tasks` (real HTML, open tasks
+  only) and keep our own copy of what we add: the *task doc* in the transcript
+  store (`az<hash>.json`, keyed by session + lead, swept after 7 days). Every
+  write re-renders original + our blocks and PUTs the whole thing.
+- **Transcripts** (`agencyzoom_transcript_logger.php`) add an AI summary +
+  transcript block under the call's block on the same task. A re-sent
+  transcript with a new summary replaces that block.
+- **Feed dates:** a completed task shows in the feed under its **due date**,
+  not when it was completed (same as completing it in AgencyZoom's UI). The call
+  block carries the real call time.
+- **Rate limit:** 120 calls/min. A logged call costs about 4 (read tasks, the
+  "did the rep edit it?" check, update, complete).
+- **Durability:** the chosen task is checkpointed in the task doc before any
+  write; a task is completed only after its call block landed; an unfinished
+  completion is retried on every later touch; transient failures queue the call
+  (`azcall_*.json`, retried by `scripts/cron/agencyzoom_call_retry.php` at 5m /
+  15m / 1h). Everything for one lead is serialized by a per-lead lock
+  (`az_with_lead_lock`), across sessions and retries.
+- **Rep edits win:** before re-rendering a task we compare AgencyZoom's
+  (tag-stripped) copy with what we last wrote; if the rep changed it, the new
+  content goes on as a lead note (`POST leads/{id}/notes`) and that task is
+  never re-rendered again. If the check itself fails we retry rather than
+  overwrite.
+- **Accepted edge cases (second review round, 2026-12-04):** if AgencyZoom
+  *accepts* a task create or a fallback note but the response is lost
+  (timeout), the retry can add a duplicate task or note. Reconciling would need
+  a marker AgencyZoom can search on; one duplicate entry beats a lost call log.
+- **No revoke:** `POST auth/logout` returns 200 but both tokens keep working, so
+  Disconnect just deletes our only copy.
+- **Out of scope (v1):** customers (`customerType: "customer"`; the scanner
+  only reads lead rows), uploading recordings (we link PB's
+  `recording_url_public`), lead status/stage changes.
+
 ## Forth CRM-specific reference
 
 > **Captured 2026-08-21 from developer.setforth.com** (the "SetForth Complete API

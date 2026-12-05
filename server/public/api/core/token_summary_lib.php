@@ -105,6 +105,16 @@ function token_read_whitelist(): array
             //   softphone           — forth_ctc_lookup_name fetches the contact name
             'softphone',
         ],
+        // AgencyZoom (L3 call logging on top of the L2 scan launch, GH #277).
+        // Email + password are exchanged once in save_credentials; only tokens
+        // are stored. call_done → agencyzoom_call_logger and transcript_done /
+        // the retry cron → agencyzoom_transcript_logger read them; the daily
+        // agencyzoom_token_refresh cron keeps the 7-day refresh token alive.
+        'agencyzoom' => [
+            'state', 'save_credentials', 'oauth_disconnect',
+            'call_done', 'transcript_done', 'transcript_retry',
+            'agencyzoom_token_refresh', 'agencyzoom_call_retry',
+        ],
     ];
 }
 
@@ -163,7 +173,7 @@ function compute_token_summary(): array
         'writes'      => 0,
         'deletes'     => 0,
         'errors'      => 0,
-        'by_prov'     => ['pb' => 0, 'hubspot' => 0, 'close' => 0, 'apollo' => 0, 'forth' => 0],
+        'by_prov'     => ['pb' => 0, 'hubspot' => 0, 'close' => 0, 'apollo' => 0, 'forth' => 0, 'agencyzoom' => 0],
         'anomalies'   => [],
         'log_missing' => false,
         'audit_path'  => $audit_path,

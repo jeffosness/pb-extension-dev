@@ -601,6 +601,64 @@ function clear_forth_tokens($client_id)
 }
 
 // -------------------------------------------------------------------------
+// AgencyZoom token helpers (per client_id)
+//
+// AgencyZoom has no OAuth app program. The rep types their AgencyZoom email +
+// password ONCE; save_credentials.php exchanges them at POST /v1/api/auth/login
+// (version 2) and we persist ONLY the resulting tokens, never the password:
+//   { jwt, refresh_token, expires_at, refresh_expires_at, user_id,
+//     assignee_id, needs_reconnect, created_at, saved_at }
+// The jwt lives 24h; the refresh token lives 7 days and ROTATES on every use
+// (the old one is rejected), so refreshes run under a per-client lock and a
+// daily cron keeps the window from lapsing. See agencyzoom_helpers.php.
+// -------------------------------------------------------------------------
+
+function agencyzoom_token_path(string $client_id): string
+{
+    $dir = tokens_base_dir() . '/agencyzoom';
+    ensure_dir_secure($dir);
+    return $dir . '/' . $client_id . '.json';
+}
+
+function save_agencyzoom_tokens($client_id, array $tokens)
+{
+    $client_id = (string)$client_id;
+    $path = agencyzoom_token_path($client_id);
+
+    $tokens['saved_at'] = date('c');
+    atomic_write_json($path, $tokens);
+    audit_token_event('write', 'agencyzoom', $client_id, 'ok');
+}
+
+function load_agencyzoom_tokens($client_id)
+{
+    $client_id = (string)$client_id;
+    $path = agencyzoom_token_path($client_id);
+
+    if (!is_file($path)) {
+        audit_token_event('read', 'agencyzoom', $client_id, 'missing');
+        return null;
+    }
+
+    $data = json_decode(@file_get_contents($path), true);
+    $result = is_array($data) ? $data : null;
+    audit_token_event('read', 'agencyzoom', $client_id, $result ? 'ok' : 'error');
+    return $result;
+}
+
+function clear_agencyzoom_tokens($client_id)
+{
+    $client_id = (string)$client_id;
+    $path = agencyzoom_token_path($client_id);
+
+    $existed = is_file($path);
+    if ($existed) {
+        @unlink($path);
+    }
+    audit_token_event('delete', 'agencyzoom', $client_id, $existed ? 'ok' : 'missing');
+}
+
+// -------------------------------------------------------------------------
 // PhoneBurner contact address (shared by all L3 providers)
 // -------------------------------------------------------------------------
 
@@ -768,10 +826,13 @@ function pb_call_dialsession($pat, array $payload) {
 function _pb_scrub_tokens(string $text): string {
     if ($text === '') return '';
     $text = preg_replace(
-        '/"(access_token|refresh_token|id_token|token|api_key|client_secret)"\s*:\s*"[^"]*"/i',
+        '/"(access_token|refresh_token|refreshToken|id_token|token|jwt|api_key|client_secret)"\s*:\s*"[^"]*"/i',
         '"$1":"[REDACTED]"',
         $text
     );
+    // Bare JWTs (header.payload.signature, header always starts "eyJ"), e.g.
+    // AgencyZoom's jwt/refreshToken echoed outside a JSON key we recognize.
+    $text = preg_replace('/eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/', '[REDACTED_JWT]', $text);
     $text = preg_replace(
         '/(?:Bearer\s+|access_token=|refresh_token=|api_key=)[A-Za-z0-9._~+\/=-]{20,}/i',
         '[REDACTED_TOKEN]',
@@ -1691,6 +1752,10 @@ function transcript_apply(array $target, array $payload, bool $isUpdate): bool
             require_once __DIR__ . '/api/crm/forth/forth_transcript_logger.php';
             return forth_log_transcript($target, $payload, $isUpdate);
         }
+        if ($provider === 'agencyzoom') {
+            require_once __DIR__ . '/api/crm/agencyzoom/agencyzoom_transcript_logger.php';
+            return agencyzoom_log_transcript($target, $payload, $isUpdate);
+        }
     } catch (\Throwable $e) {
         _pb_write_api_log('transcript_apply.error', ['provider' => $provider, 'message' => $e->getMessage()]);
         return false;
@@ -1793,7 +1858,10 @@ function transcript_retry_run(?int $now = null): array
         } else {
             $current = transcript_marker_fp($key, $tid);
             $mine    = transcript_summary_fp($payload['summary'] ?? null);
-            $keepOriginal = ($target['provider'] ?? '') === 'forth' && !$update;
+            // Forth: an update note never contains the transcript. AgencyZoom:
+            // each delivery only replaces the half (summary / transcript) it
+            // carries, so a late original still adds the transcript text.
+            $keepOriginal = in_array($target['provider'] ?? '', ['forth', 'agencyzoom'], true) && !$update;
             if ($current !== null && $current !== $mine && !$keepOriginal) {
                 $drop = 'superseded';
             }

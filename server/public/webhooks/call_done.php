@@ -282,4 +282,13 @@ if ($crmName === 'forth') {
     }
 }
 
+if ($crmName === 'agencyzoom') {
+    try {
+        require_once __DIR__ . '/../api/crm/agencyzoom/agencyzoom_call_logger.php';
+        agencyzoom_log_call($state, $payload, $lastCall, $status);
+    } catch (\Throwable $e) {
+        api_log('agencyzoom_call_log.error', ['message' => $e->getMessage()]);
+    }
+}
+
 echo 'OK';
