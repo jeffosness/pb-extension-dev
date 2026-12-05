@@ -2750,8 +2750,11 @@ function pbCtcFindAgencyZoom() {
         if (group && window.getComputedStyle(group).position === "static") {
           group.style.position = "relative";
         }
-        // Keep typed text clear of the pill.
-        if (!inp.style.paddingRight) inp.style.paddingRight = "32px";
+        // Keep typed text clear of the pill (undone by pbCtcDeactivate).
+        if (!inp.style.paddingRight) {
+          inp.style.paddingRight = "32px";
+          inp.dataset.pbCtcPadded = "1";
+        }
         var top = inp.offsetTop + Math.max(0, Math.round((inp.offsetHeight - 20) / 2));
         out.push({
           el: inp,
@@ -2912,6 +2915,13 @@ function pbCtcDeactivate() {
     }
     var btns = document.querySelectorAll("." + PB_CTC_BTN_CLASS);
     for (var i = 0; i < btns.length; i++) btns[i].remove();
+    // Undo layout tweaks made for pills (AgencyZoom drawer inputs). The
+    // span.pb-ctc-num text wrappers are left: same text, no visible change.
+    var padded = document.querySelectorAll("input[data-pb-ctc-padded]");
+    for (var j = 0; j < padded.length; j++) {
+      padded[j].style.paddingRight = "";
+      delete padded[j].dataset.pbCtcPadded;
+    }
   } catch (e) {}
 }
 

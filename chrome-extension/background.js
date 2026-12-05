@@ -106,10 +106,11 @@ const CTC_SUPPORTED_CRMS = ["hubspot", "forth"];
 
 // AgencyZoom L3 (GH #277) gate for the background: click-to-call pills, and
 // launching through agencyzoom/pb_dialsession_selection.php (adds each lead's
-// secondary phone + address). TO LAUNCH: return true here AND in the popup's
-// agencyzoomL3Enabled() once the agencyzoom server code is on prod.
+// secondary phone + address). LAUNCHED in v0.9.0; kept as a named gate so it
+// can be flipped back to `CURRENT_ENV === "dev"` without a revert. Pair:
+// agencyzoomL3Enabled() in popup.js.
 function agencyzoomL3Enabled() {
-  return CURRENT_ENV === "dev";
+  return true;
 }
 
 function agencyzoomCtcEnabled() {
