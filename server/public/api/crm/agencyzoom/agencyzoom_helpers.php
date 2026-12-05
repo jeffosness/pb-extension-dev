@@ -641,3 +641,119 @@ function az_put_task_comments(string $jwt, int $taskId, string $html, array $log
   if (!$ok) az_log_failure('agencyzoom_task_update.error', $info, $json, $logCtx + ['task_id' => $taskId]);
   return $ok;
 }
+
+// ---------------------------------------------------------------------------
+// Launch: enrich scanned leads from the API (both phones + address)
+// ---------------------------------------------------------------------------
+
+// POST leads/list caps pageSize at 100 (verified live 2026-12-05; the spec's
+// 200 is for tasks/list). customerPhoneList matches phones in any format.
+const AZ_LEADS_PAGE_SIZE   = 100;
+const AZ_PHONES_PER_SEARCH = 50;
+const AZ_MAX_SEARCH_PAGES  = 5;
+
+/**
+ * Fetch the selected leads in bulk: one leads/list search per 50 phones (the
+ * phones the page already showed), paging until every wanted id is found.
+ * A phone can match several leads (shared household numbers), so results are
+ * filtered to $wantIds. Returns [leadId => lead row]; never throws, and a
+ * failed search just leaves those leads to the caller's scanned fallback.
+ * 120 calls/min limit: a 50-lead launch is 1-2 calls instead of 50.
+ *
+ * @param string[] $phones  as scanned (any format)
+ * @param string[] $wantIds numeric lead ids
+ */
+function az_fetch_leads_by_phones(string $jwt, array $phones, array $wantIds, array &$diag = []): array {
+  $want  = array_fill_keys(array_map('strval', $wantIds), true);
+  $found = [];
+  $diag['az_calls'] = 0;
+  $phones = array_values(array_unique(array_filter(array_map('trim', $phones), 'strlen')));
+  foreach (array_chunk($phones, AZ_PHONES_PER_SEARCH) as $chunk) {
+    for ($page = 0; $page < AZ_MAX_SEARCH_PAGES; $page++) {
+      list($code, $json, $raw, $info) = az_http('POST', 'leads/list', [
+        'pageSize' => AZ_LEADS_PAGE_SIZE, 'page' => $page, 'customerPhoneList' => $chunk,
+      ], $jwt);
+      $diag['az_calls']++;
+      if ($code !== 200 || !is_array($json) || !is_array($json['leads'] ?? null)) {
+        az_log_failure('agencyzoom_selection.leads_search_error', $info, $json, ['page' => $page]);
+        break;
+      }
+      foreach ($json['leads'] as $lead) {
+        $id = is_array($lead) ? (string)($lead['id'] ?? '') : '';
+        if ($id !== '' && isset($want[$id])) $found[$id] = $lead;
+      }
+      $total = (int)($json['totalCount'] ?? 0);
+      if (count($found) >= count($want) || ($page + 1) * AZ_LEADS_PAGE_SIZE >= $total) break;
+    }
+    if (count($found) >= count($want)) break;
+  }
+  return $found;
+}
+
+/**
+ * Build one PhoneBurner contact from an AgencyZoom lead row (may be null if
+ * the search didn't return it) and the scanned row as fallback. Pure.
+ * Returns ['pb' => contact, 'map' => contacts_map entry, 'address' => the
+ * lead's address in pb_address_fields() shape] or null when there's no phone.
+ * The launch file merges the address itself (the convention every L3 launch
+ * follows; tests/ProviderAddressTest guards it).
+ * external_id = lead id: agencyzoom_resolve_called_lead() matches call_done on
+ * contact.external_id (call_done carries no external_crm_data).
+ */
+function az_build_pb_contact(string $leadId, ?array $lead, array $scanned): ?array {
+  $primary = trim((string)($lead['phone'] ?? '')) ?: trim((string)($scanned['phone'] ?? ''));
+  if ($primary === '') return null;
+
+  $first = trim((string)($lead['firstname'] ?? ''));
+  $last  = trim((string)($lead['lastname'] ?? ''));
+  if ($first === '' && $last === '') {
+    $parts = preg_split('/\s+/', trim((string)($scanned['name'] ?? '')), 2);
+    $first = $parts[0] ?? '';
+    $last  = $parts[1] ?? '';
+  }
+  $email = trim((string)($lead['email'] ?? '')) ?: trim((string)($scanned['email'] ?? ''));
+
+  $pb = [
+    'first_name'        => $first,
+    'last_name'         => $last,
+    'phone'             => $primary,
+    'email'             => $email !== '' ? $email : null,
+    'external_id'       => $leadId,
+    'external_crm_data' => [['crm_id' => $leadId, 'crm_name' => 'agencyzoom']],
+  ];
+
+  // Secondary phone → PB additional_phone (objects; PB drops bare strings).
+  // Compare as 10-digit US numbers so "+1 202…" and "(202)…" count as one.
+  $digits = function ($p) {
+    $d = preg_replace('/\D/', '', (string)$p);
+    return (strlen($d) === 11 && $d[0] === '1') ? substr($d, 1) : $d;
+  };
+  $secondary = trim((string)($lead['secondaryPhone'] ?? ''));
+  if ($secondary !== '' && $digits($secondary) !== $digits($primary)) {
+    $pb['additional_phone'] = [['number' => $secondary, 'phone_type' => '1', 'phone_label' => 'Secondary']];
+  }
+
+  // Address: only keys the lead row actually has (pb_address_fields presence
+  // rule). No lead row → no address, so PB data is never wiped.
+  $addr = [];
+  if (is_array($lead)) {
+    foreach (['streetAddress' => 'address1', 'city' => 'city', 'state' => 'state', 'zip' => 'zip', 'country' => 'country'] as $from => $to) {
+      if (array_key_exists($from, $lead)) $addr[$to] = $lead[$from];
+    }
+  }
+
+  $name = trim($first . ' ' . $last);
+  $map = [
+    'name'           => $name,
+    'first_name'     => $first,
+    'last_name'      => $last,
+    'phone'          => $primary,
+    'email'          => $email,
+    'source_url'     => $scanned['source_url'] ?? null,
+    'source_label'   => $scanned['source_label'] ?? null,
+    'crm_name'       => 'agencyzoom',
+    'crm_identifier' => $leadId,
+    'record_url'     => 'https://app.agencyzoom.com/lead/index?id=' . $leadId,
+  ];
+  return ['pb' => $pb, 'map' => $map, 'address' => $addr];
+}

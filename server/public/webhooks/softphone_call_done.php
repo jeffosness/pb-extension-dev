@@ -45,8 +45,9 @@
 // `ds_id`. The contact object here is minimal (just crm_id/crm_name/phone) —
 // nothing like the rich contact record dial-session gives us. Also
 // `custom_data` on this envelope is an OBJECT with pb_user_id + slug, while
-// on the dial-session envelope it's an empty ARRAY. See call_done.php header
-// for the dial-session shape side-by-side. Do NOT cross-pollinate the two.
+// on the dial-session envelope it echoes whatever our launch sent (see
+// docs/crm-payloads/phoneburner/ and the call_done.php header for the
+// dial-session shape side-by-side). Do NOT cross-pollinate the two.
 //
 // Anything else showing up in real payloads → add to this comment so the
 // next editor doesn't have to reverse-engineer it.

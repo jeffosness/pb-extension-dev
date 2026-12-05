@@ -6,11 +6,18 @@
 // Updates session state + per-day per-agent stats so SSE + overlay can show progress.
 //
 // ── PAYLOAD SHAPE (real example, captured 2026-06-18) ──────────────────────
+// CANONICAL REFERENCE: docs/crm-payloads/phoneburner/ (full scrubbed capture
+// from 2026-12-05 + the facts the code depends on). Corrections to the trimmed
+// example below, from that capture: external_id IS the crm id for launches
+// that set it; custom_data echoes what the launch sent; call_history is an
+// OBJECT keyed "1","2"…; a disposition's required note is in contact.notes
+// but missing from call_notes (PB bug, being fixed in salt).
 // This is the DIAL-SESSION webhook envelope. It is DIFFERENT from the
 // softphone_call_done.php envelope — do not cross-pollinate. Key differences:
 //   * agent identity here is `payload.agent.user_id` (softphone uses
 //     `payload.custom_data.pb_user_id`).
-//   * `custom_data` here is an empty ARRAY (softphone sends it as an OBJECT).
+//   * `custom_data` here echoes what OUR launch sent (an object; an empty array
+//     only if none); softphone sends its own object {pb_user_id, slug}.
 //   * `call_id` here is an INTEGER (softphone sends a UUID string).
 //   * `contact` here is RICH — user_id, lead_id, external_id, phones[], notes,
 //     custom_fields, call_history[] (softphone sends only crm_id/crm_name/phone).
@@ -37,7 +44,7 @@
 //     "contact": {                           // PII-heavy — see below
 //       "user_id": 1217944038,               // PB internal contact id
 //       "lead_id": "16138032",
-//       "external_id": "",                   // populated if we set external_crm_data
+//       "external_id": "86823266",           // = our crm id when the launch set external_id (empty for HubSpot)
 //       "phone": "…", "first_name": "…", "last_name": "…",
 //       "phones": [...], "primary_address": {...}, "addresses": [...],
 //       "description": "…", "notes": "…entire call history in text…",
@@ -51,10 +58,10 @@
 //                "username": "…@…", "email": "…@…" },
 //     "custom_fields": { "Manager": "…", "Custom Date": "…", ... },
 //     "typed_custom_fields": [ { "type": "6", "name": "Manager", "value": "…" }, ... ],
-//     "custom_data": [],                     // EMPTY ARRAY on dial-session (unlike softphone)
+//     "custom_data": {"client_id": "…", "source": "…", "crm_name": "…"}, // echoes the launch's custom_data; [] only if none was sent
 //     "outbound_caller_id": "+18885577291",
-//     "call_history": [ { "call_id": "…", "datetime": "…", "phone_number": "…",
-//                         "connected": true|false }, ... ],
+//     "call_history": { "1": { "call_id": "…", "datetime": "…", "phone_number": "…",
+//                         "connected": true|false }, ... },   // OBJECT keyed "1","2"…, not a list
 //     "lead_source": { "lead_source_id": 22126, "lead_source_name": "API" },
 //     "total_call_attempts": 19,
 //     "follow_up": "2026-06-25 00:00:00",

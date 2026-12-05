@@ -894,6 +894,53 @@ function scanAgencyZoomTasks(maxContacts) {
   return contacts;
 }
 
+// AgencyZoom Leads list (/referral/report). DOM verified 2026-12-05 from Jeff's
+// capture: each row is <tr data-id="{leadId}" data-phone="(716) 293-2368"
+// data-email="…"> with the name in a.name. Checked rows (input.batchUpdate)
+// mean "dial these"; otherwise every visible row. This replaces the generic
+// table scan, which only found the lead id by heuristic (pickBestRowId).
+// Connected reps launch through agencyzoom/pb_dialsession_selection.php, which
+// adds each lead's secondary phone + address from the AgencyZoom API.
+function scanAgencyZoomLeads(maxContacts) {
+  maxContacts = maxContacts || 500;
+  var path = window.location.pathname || "";
+  if (path.indexOf("/referral/report") !== 0) return [];
+
+  var rows = document.querySelectorAll("tr[data-id][data-phone]");
+  if (!rows.length) return [];
+
+  var checked = document.querySelectorAll("tr[data-id] input.batchUpdate:checked");
+  var restrictToChecked = checked.length > 0;
+
+  var contacts = [];
+  var seen = {};
+  for (var i = 0; i < rows.length && contacts.length < maxContacts; i++) {
+    var row = rows[i];
+    var leadId = (row.getAttribute("data-id") || "").trim();
+    if (!/^\d+$/.test(leadId) || seen[leadId]) continue;
+    if (restrictToChecked) {
+      var cb = row.querySelector("input.batchUpdate");
+      if (!cb || !cb.checked) continue;
+    }
+    var phone = (row.getAttribute("data-phone") || "").trim();
+    if (!phone) continue;
+    var nameEl = row.querySelector("a.name");
+    seen[leadId] = true;
+    contacts.push({
+      name: nameEl ? (nameEl.textContent || "").replace(/\s+/g, " ").trim() : "",
+      phone: phone,
+      email: (row.getAttribute("data-email") || "").trim(),
+      source_url: window.location.href,
+      source_label: document.title || "AgencyZoom Leads",
+      record_url: "https://app.agencyzoom.com/lead/index?id=" + leadId,
+      crm_identifier: leadId,
+    });
+  }
+  console.log("[PB-CRM] AgencyZoom leads extracted:", contacts.length,
+    restrictToChecked ? "(from checked rows)" : "(from all visible rows)");
+  return contacts;
+}
+
 // ============================================================================
 //  🧩 SALESFORCE-SPECIFIC SCANNER (LEVEL 2 with virtual scrolling support)
 // ============================================================================
@@ -1050,6 +1097,7 @@ async function scanPageForContacts() {
     contacts = scanPipedriveContacts();
   } else if (crmId === "agencyzoom") {
     contacts = scanAgencyZoomTasks();
+    if (!contacts.length) contacts = scanAgencyZoomLeads();
   } else if (crmId === "salesforce") {
     // Use specialized Salesforce scanner with virtual scrolling support
     contacts = await scanSalesforceContactsWithSelection();

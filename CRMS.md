@@ -259,7 +259,7 @@ sudo chmod 0700 /var/lib/pb-extension-dev/tokens/{provider}
 
 #### Phase 3: Call Logging
 
-> **This section is the contract.** Rules elsewhere (code comments, older PRs, memory notes) that disagree with it are stale; fix them to match. The PhoneBurner webhook shapes are documented with real captures in the header of [`webhooks/call_done.php`](server/public/webhooks/call_done.php) (dial session) and [`webhooks/softphone_call_done.php`](server/public/webhooks/softphone_call_done.php) (click-to-call). Read those, never a hand-written example (LESSONS.md 2026-07-03 and 2026-12-05).
+> **This section is the contract.** Rules elsewhere (code comments, older PRs, memory notes) that disagree with it are stale; fix them to match. **PhoneBurner webhook shapes: [`docs/crm-payloads/phoneburner/`](docs/crm-payloads/phoneburner/README.md)** (full scrubbed real captures + the facts code depends on), plus the click-to-call capture in the header of [`webhooks/softphone_call_done.php`](server/public/webhooks/softphone_call_done.php). Read those, never a hand-written example (LESSONS.md 2026-07-03 and 2026-12-05).
 
 **Architecture:** `call_done.php` is a universal webhook handler. It MUST NOT contain provider-specific logic; it dispatches on `$state['crm_name']` to one function per provider, each in a dedicated file:
 
@@ -282,7 +282,7 @@ function {crm_name}_log_call(array $state, array $payload, array $lastCall, stri
 ```
 
 - `$state`: session state (`client_id`, `session_token`, `contacts_map`, `crm_name`)
-- `$payload`: the raw `call_done` payload. It has **`contact.user_id`, `contact.external_id`, `call_notes`, `recording_url_public`, `connected`, `start_time`, `call_id`** and **NO `external_crm_data`**.
+- `$payload`: the raw `call_done` payload. It has **`contact.user_id`, `contact.external_id`, `call_notes`, `recording_url_public`, `connected`, `start_time`, `call_id`** and **NO `external_crm_data`**. `call_notes` currently misses a disposition's required note (PB bug, being fixed in salt): don't parse `contact.notes` to work around it, since that's the whole history.
 - `$lastCall`: parsed `status`, `duration`, `call_id`
 - `$status`: PB disposition text (e.g. "No Answer")
 
@@ -615,6 +615,7 @@ the API does the writes. Don't add scraped fallbacks for anything the API covers
 - **Feed dates:** a completed task shows in the feed under its **due date**,
   not when it was completed (same as completing it in AgencyZoom's UI). The call
   block carries the real call time.
+- **Launching:** sessions start from the page the rep is on. The Tasks list uses `scanAgencyZoomTasks`; the Leads list uses `scanAgencyZoomLeads` (`tr[data-id][data-phone]`, honoring checked rows). For a **connected** rep, background.js sends those rows to `agencyzoom/pb_dialsession_selection.php`, which bulk-fetches the leads (`az_fetch_leads_by_phones`: `leads/list` + `customerPhoneList`, one call per 50 phones) and dials the **primary and secondary** phones with the lead's address. A lead the search misses still dials from its scanned row. A rep who isn't connected gets `409 agencyzoom_not_connected`, and background falls back to `generic/dialsession_from_scan.php`.
 - **Rate limit:** 120 calls/min. A logged call costs about 4 (read tasks, the
   "did the rep edit it?" check, update, complete).
 - **Durability:** the chosen task is checkpointed in the task doc before any

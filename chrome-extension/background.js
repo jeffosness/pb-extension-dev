@@ -104,12 +104,16 @@ const tabContexts = {}; // { [tabId]: { crmId, crmName, level, host, path } }
 // record id — they just can't log the call back).
 const CTC_SUPPORTED_CRMS = ["hubspot", "forth"];
 
-// AgencyZoom click-to-call (GH #277) gate. Pills on the Leads list, Tasks list
-// and lead page; a dispositioned call closes the lead's oldest open call task
-// (agencyzoom_log_ctc_call). TO LAUNCH: return true together with the popup's
+// AgencyZoom L3 (GH #277) gate for the background: click-to-call pills, and
+// launching through agencyzoom/pb_dialsession_selection.php (adds each lead's
+// secondary phone + address). TO LAUNCH: return true here AND in the popup's
 // agencyzoomL3Enabled() once the agencyzoom server code is on prod.
-function agencyzoomCtcEnabled() {
+function agencyzoomL3Enabled() {
   return CURRENT_ENV === "dev";
+}
+
+function agencyzoomCtcEnabled() {
+  return agencyzoomL3Enabled();
 }
 
 function ctcSupportedCrms() {
@@ -1653,10 +1657,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           });
         } catch (e) {}
 
-        const resp = await api("crm/generic/dialsession_from_scan.php", {
-          contacts,
-          context: ctx,
-        });
+        // AgencyZoom, connected rep: launch through the AgencyZoom endpoint,
+        // which adds each lead's secondary phone + address from the API. A
+        // rep who isn't connected gets 409 agencyzoom_not_connected → the
+        // normal scan launch below, unchanged.
+        let resp = null;
+        if (crmId === "agencyzoom" && agencyzoomL3Enabled()) {
+          resp = await api("crm/agencyzoom/pb_dialsession_selection.php", {
+            contacts,
+            context: ctx,
+          });
+          if (resp && resp.ok === false && resp.error && resp.error.code === "agencyzoom_not_connected") {
+            resp = null;
+          }
+        }
+        if (!resp) {
+          resp = await api("crm/generic/dialsession_from_scan.php", {
+            contacts,
+            context: ctx,
+          });
+        }
 
         const sessionToken = resp.session_token || null;
         const tempCode = resp.temp_code || null;
