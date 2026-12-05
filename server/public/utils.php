@@ -1059,14 +1059,16 @@ function pb_mask_shape($v)
  * `pb_payload_capture` event, so we learn PB's real field names from live
  * traffic instead of guessing (LESSONS.md 2026-12-05). The shape goes in as a
  * JSON string so key-based redaction doesn't hide which field a value lives in.
- * Never runs on prod (BASE_URL must be the dev host). Read with:
+ * Never runs on prod: gated on the INSTALL PATH (this file lives under
+ * /opt/pb-extension-dev/ on dev, /opt/pb-extension/ on prod), not on config,
+ * so it can't be switched on by a config value. Read with:
  *   ssh pbx-logs grep dev pb_payload_capture
  */
 function pb_dev_payload_capture(string $kind, $payload): void
 {
     try {
-        $base = (string)(cfg()['BASE_URL'] ?? '');
-        if (strpos($base, 'extension-dev.') === false || !is_array($payload)) return;
+        $isDevInstall = strpos(str_replace('\\', '/', __DIR__), 'pb-extension-dev/') !== false;
+        if (!$isDevInstall || !is_array($payload)) return;
         $json = json_encode(pb_mask_shape($payload), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if (!is_string($json)) return;
         if (strlen($json) > 16000) $json = substr($json, 0, 16000) . '…';
