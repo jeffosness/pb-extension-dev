@@ -21,7 +21,7 @@ function ensure_dir($dir)
 // migrated to _pb_write_api_log / api_log). Everything logs to ONE file,
 // pb_log_dir() . '/api.log' — see SUPPORT_RUNBOOK.md. The old LOG_FILE config
 // key and the pre-#228 log file are gone; CI (.github/workflows/no-log-msg.yml)
-// fails a PR that names that old file or reintroduces log_msg().
+// fails a PR that names that old file or calls the deleted log_msg again.
 
 /**
  * The server's log directory: PB_LOG_DIR when defined, else <repo>/var/log
