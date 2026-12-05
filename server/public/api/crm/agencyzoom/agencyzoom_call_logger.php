@@ -297,19 +297,26 @@ function agencyzoom_call_retry_run(?int $now = null): array {
 
 /**
  * Find the AgencyZoom lead id this call was for. contacts_map is keyed by lead
- * id (the scanner's crm_identifier). Only external_crm_data rows whose crm_name
- * is "agencyzoom" count: a PB contact can carry another CRM's id that happens
- * to collide with a lead id in this session. PB includes external_crm_data on
- * contact_displayed but not reliably on call_done, so: external_crm_data →
- * external_id → PB contact lookup (see reference_pb_webhook_contact_id_lookup).
- * Returns the numeric lead id, or null (logged).
+ * id (the scanner's crm_identifier). PhoneBurner's call_done does NOT carry
+ * external_crm_data (see reference_pb_webhook_contact_id_lookup), so, in order:
+ *   1. external_crm_data / external_crm on the payload, if PB ever sends it;
+ *   2. payload.contact.external_id: the scan launch (dialsession_from_scan.php)
+ *      sets each PB contact's external_id to the lead id, so this is the
+ *      normal match for AgencyZoom;
+ *   3. GET /contacts/{user_id} on PB, whose record is NESTED under
+ *      contacts.contacts[0] (same handling as hs_call_logger.php).
+ * Only contacts_map keys count, and an external_crm_data row naming a
+ * DIFFERENT crm_name is ignored (a PB contact can carry another CRM's id that
+ * collides with a lead id here). Returns the numeric lead id, or null (logged).
  */
 function agencyzoom_resolve_called_lead(array $state, array $payload, string $clientId): ?string {
   $contactsMap = is_array($state['contacts_map'] ?? null) ? $state['contacts_map'] : [];
   $pick = function ($ecd) use ($contactsMap): ?string {
     if (!is_array($ecd)) return null;
     foreach ($ecd as $row) {
-      if (!is_array($row) || strtolower(trim((string)($row['crm_name'] ?? ''))) !== 'agencyzoom') continue;
+      if (!is_array($row)) continue;
+      $name = strtolower(trim((string)($row['crm_name'] ?? '')));
+      if ($name !== '' && $name !== 'agencyzoom') continue;
       $id = trim((string)($row['crm_id'] ?? ''));
       if ($id !== '' && isset($contactsMap[$id])) return $id;
     }
@@ -317,6 +324,7 @@ function agencyzoom_resolve_called_lead(array $state, array $payload, string $cl
   };
 
   $found = null;
+  $via   = null;
   foreach ([
     $payload['external_crm'] ?? null,
     $payload['external_crm_data'] ?? null,
@@ -324,25 +332,31 @@ function agencyzoom_resolve_called_lead(array $state, array $payload, string $cl
     $payload['contact']['external_crm_data'] ?? null,
   ] as $ecd) {
     $found = $pick($ecd);
-    if ($found !== null) break;
+    if ($found !== null) { $via = 'payload_ecd'; break; }
   }
 
   if ($found === null) {
-    $pbUserId = trim((string)($payload['contact']['user_id'] ?? ''));
-    $pat = $pbUserId !== '' ? load_pb_token($clientId) : null;
+    $ext = trim((string)($payload['contact']['external_id'] ?? $payload['external_id'] ?? ''));
+    if ($ext !== '' && isset($contactsMap[$ext])) { $found = $ext; $via = 'external_id'; }
+  }
+
+  $pbUserId = trim((string)($payload['contact']['user_id'] ?? $payload['user_id'] ?? ''));
+  if ($found === null && $pbUserId !== '') {
+    $pat = load_pb_token($clientId);
     if ($pat) {
-      // call_done often lacks external_crm_data, so this lookup is a common
-      // path: one quick retry on a transient failure rather than lose the call.
-      list($pbInfo, $pbContact) = pb_api_call($pat, 'GET', '/contacts/' . rawurlencode($pbUserId));
+      // One quick retry on a transient failure rather than lose the call.
+      list($pbInfo, $pbResp) = pb_api_call($pat, 'GET', '/contacts/' . rawurlencode($pbUserId));
       $pbCode = (int)($pbInfo['http_code'] ?? 0);
       if ($pbCode === 0 || $pbCode === 429 || $pbCode >= 500) {
         sleep(1);
-        list($pbInfo, $pbContact) = pb_api_call($pat, 'GET', '/contacts/' . rawurlencode($pbUserId));
+        list($pbInfo, $pbResp) = pb_api_call($pat, 'GET', '/contacts/' . rawurlencode($pbUserId));
       }
-      if ((int)($pbInfo['http_code'] ?? 0) === 200 && is_array($pbContact)) {
-        $found = $pick($pbContact['external_crm_data'] ?? $pbContact['external_crm'] ?? null);
+      if ((int)($pbInfo['http_code'] ?? 0) === 200 && is_array($pbResp)) {
+        $rec = $pbResp['contacts']['contacts'][0] ?? ($pbResp['contacts'][0] ?? null) ?? $pbResp;
+        $found = is_array($rec) ? $pick($rec['external_crm_data'] ?? $rec['external_crm'] ?? null) : null;
+        if ($found !== null) $via = 'pb_lookup';
       } else {
-        $fail = describe_api_failure($pbInfo, $pbContact);
+        $fail = describe_api_failure($pbInfo, $pbResp);
         _pb_write_api_log('agencyzoom_call_log.pb_lookup.error', [
           'status'       => $fail['status'],
           'provider_msg' => $fail['message'],
@@ -355,10 +369,13 @@ function agencyzoom_resolve_called_lead(array $state, array $payload, string $cl
 
   if ($found === null || !ctype_digit($found)) {
     api_log('agencyzoom_call_log.skip', [
-      'reason'   => $found === null ? 'contact_not_in_contacts_map' : 'non_numeric_lead_id',
-      'map_keys' => count($contactsMap),
+      'reason'          => $found === null ? 'contact_not_in_contacts_map' : 'non_numeric_lead_id',
+      'map_keys'        => count($contactsMap),
+      'has_external_id' => trim((string)($payload['contact']['external_id'] ?? '')) !== '',
+      'has_pb_user_id'  => $pbUserId !== '',
     ]);
     return null;
   }
+  _pb_write_api_log('agencyzoom_call_log.resolved', ['via' => $via]);
   return $found;
 }

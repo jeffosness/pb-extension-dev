@@ -256,4 +256,23 @@ final class AgencyZoomHelpersTest extends TestCase
         $this->assertSame(az_comparable_text($ours), az_comparable_text($theirs));
         $this->assertNotSame(az_comparable_text($ours), az_comparable_text($theirs . ' Rep added this'));
     }
+
+    #[Test]
+    public function call_done_shape_resolves_via_external_id(): void
+    {
+        // The real call_done shape (2026-12-05 dev test): no external_crm_data,
+        // contact.external_id = the lead id the scan launch set. This is the
+        // path every live AgencyZoom call takes; the first dev test skipped it.
+        $state = ['contacts_map' => ['86823289' => []]];
+        $payload = ['contact' => ['external_id' => '86823289', 'user_id' => '']];
+        $this->assertSame('86823289', agencyzoom_resolve_called_lead($state, $payload, 'client-x'));
+    }
+
+    #[Test]
+    public function ecd_rows_without_crm_name_still_count(): void
+    {
+        $state = ['contacts_map' => ['5' => []]];
+        $payload = ['contact' => ['external_crm_data' => [['crm_id' => '5']]]];
+        $this->assertSame('5', agencyzoom_resolve_called_lead($state, $payload, 'client-x'));
+    }
 }
