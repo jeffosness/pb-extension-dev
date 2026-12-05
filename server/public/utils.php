@@ -1080,7 +1080,23 @@ function pb_dev_payload_capture(string $kind, $payload): void
         // logger's json_encode then drops it SILENTLY. That's why the first
         // dev captures (2026-12-05) never appeared.
         if ($bytes > 16000) $json = mb_strcut($json, 0, 16000, 'UTF-8') . '…';
-        _pb_write_api_log('pb_payload_capture', ['kind' => $kind, 'bytes' => $bytes, 'shape_json' => $json]);
+        $extra = [];
+        // contact.notes is PB's running notes history (newest entry first, it
+        // appears); the 60-char mask cut hides how entries are delimited.
+        // Show the first 600 chars, masked the same way, as ch_head / ch_len (keys
+        // containing "note" are redacted by the logger) (2026-12-05, finding
+        // where a disposition's required note travels).
+        $cn = $payload['contact']['notes'] ?? null;
+        if (is_string($cn) && $cn !== '') {
+            $head = mb_substr($cn, 0, 600);
+            $extra['ch_head'] = preg_replace(
+                ['/\p{Lu}/u', '/[\p{Ll}\p{Lt}\p{Lm}\p{Lo}]/u', '/\p{M}/u', '/\p{N}/u'],
+                ['X', 'x', '', '9'],
+                $head
+            );
+            $extra['ch_len'] = mb_strlen($cn);
+        }
+        _pb_write_api_log('pb_payload_capture', ['kind' => $kind, 'bytes' => $bytes, 'shape_json' => $json] + $extra);
     } catch (\Throwable $e) {
         // Diagnostics must never affect the webhook, but must not fail silently either.
         _pb_write_api_log('pb_payload_capture.failed', ['kind' => $kind, 'reason' => get_class($e) . ': ' . substr($e->getMessage(), 0, 200)]);
