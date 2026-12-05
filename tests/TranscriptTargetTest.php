@@ -241,6 +241,60 @@ final class TranscriptTargetTest extends TestCase
         $this->assertSame([], $this->retryFiles());
     }
 
+    // --- early transcripts (arrived before call_done; seen 2026-12-05) --------
+
+    #[Test]
+    public function early_transcript_waits_for_its_target_then_is_applied(): void
+    {
+        $key = $this->key();
+        $this->assertTrue(transcript_retry_store('dial', $key, 1, ['transcript_id' => 'tid-e1', 'summary' => 's'], false, ['s_hash' => 'h1']));
+
+        // No target yet: wait, don't drop.
+        $stats = transcript_retry_run(time() + 120);
+        $this->assertSame(0, $stats['dropped']);
+        $this->assertSame(1, $stats['failed'], 'rescheduled while waiting');
+        $this->assertCount(1, $this->retryFiles());
+
+        // The call logs; its target appears with the matching session hash.
+        transcript_target_store($key, ['provider' => 'nope', 's_hash' => 'h1']); // 'nope' → apply attempted, fails
+        $stats = transcript_retry_run(time() + 100000);
+        $this->assertSame(0, $stats['dropped'], 'matching target: attempted, not dropped');
+        $this->assertSame(1, $stats['failed'] + $stats['gave_up']);
+    }
+
+    #[Test]
+    public function early_transcript_is_dropped_when_the_target_does_not_match(): void
+    {
+        $key = $this->key();
+        transcript_retry_store('dial', $key, 1, ['transcript_id' => 'tid-e2'], false, ['s_hash' => 'mine']);
+        transcript_target_store($key, ['provider' => 'nope', 's_hash' => 'someone-else']);
+        $this->assertSame(1, transcript_retry_run(time() + 100000)['dropped']);
+        $this->assertSame([], $this->retryFiles());
+    }
+
+    #[Test]
+    public function early_transcript_is_dropped_if_its_call_never_logs(): void
+    {
+        $key = $this->key();
+        transcript_retry_store('dial', $key, 1, ['transcript_id' => 'tid-e3'], false, ['s_hash' => 'h']);
+        $dropped = 0;
+        $t = time();
+        foreach (array_merge([60], TRANSCRIPT_RETRY_BACKOFF) as $wait) {
+            $t += $wait + 1;
+            $dropped += transcript_retry_run($t)['dropped'];
+        }
+        $this->assertSame(1, $dropped, 'gives up after the backoff steps');
+        $this->assertSame([], $this->retryFiles());
+    }
+
+    #[Test]
+    public function softphone_expectations_accept_forth_legacy_cid(): void
+    {
+        $this->assertTrue(transcript_target_matches(['source' => 'softphone', 'forth_cid' => '42'], ['source' => 'softphone', 'crm_id' => '42']));
+        $this->assertFalse(transcript_target_matches(['source' => 'softphone', 'crm_id' => '43'], ['source' => 'softphone', 'crm_id' => '42']));
+        $this->assertFalse(transcript_target_matches(['crm_id' => '42'], ['source' => 'softphone', 'crm_id' => '42']), 'a dial target is not a softphone target');
+    }
+
     #[Test]
     public function oversized_retry_is_refused(): void
     {

@@ -89,7 +89,34 @@ if ($targetKey === null || $transcriptId === '') {
 
 $target = transcript_target_load($targetKey);
 if (!is_array($target)) {
-    api_log('transcript_done.skip', ['reason' => 'no_target_for_call', 'call_id' => (string)$callId, 'transcript_id' => $transcriptId]);
+    // PB can send the transcript BEFORE call_done (seen 2026-12-05: 3 s
+    // earlier), and it never resends. Queue it to wait for this call's target
+    // instead of losing it. The key is bound to this session's token, and the
+    // target's s_hash must match when it appears.
+    //
+    // Only for a session that really exists on this server (every launch writes
+    // its session file); a made-up ?s= is still just dropped, so the queue
+    // can't be filled by unauthenticated junk.
+    if (!is_file(session_file_path((string)$session_token))) {
+        api_log('transcript_done.skip', ['reason' => 'no_target_for_call', 'call_id' => (string)$callId, 'transcript_id' => $transcriptId]);
+        echo 'OK';
+        exit;
+    }
+    $earlyLock = transcript_lock($targetKey, $transcriptId);
+    // Same seen/update bookkeeping as a normal delivery, so a later re-send is
+    // classified correctly (update vs duplicate) and never double-writes.
+    $decision = transcript_should_apply($targetKey, $transcriptId, $payload['summary'] ?? null);
+    $queued   = false;
+    if ($decision['apply']) {
+        $queued = transcript_retry_store('dial', $targetKey, $callId, $payload, $decision['is_update'], [
+            's_hash' => hash('sha256', (string)$session_token),
+        ]);
+        if (!$queued) {
+            transcript_marker_restore($targetKey, $transcriptId, $decision['prev_fp']);
+        }
+    }
+    transcript_unlock($earlyLock);
+    api_log('transcript_done.early', ['reason' => $decision['apply'] ? 'no_target_yet' : $decision['reason'], 'queued' => $queued, 'call_id' => (string)$callId, 'transcript_id' => $transcriptId]);
     echo 'OK';
     exit;
 }

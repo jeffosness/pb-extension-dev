@@ -99,7 +99,28 @@ if (!is_string($callId) || $callId === '' || $transcriptId === '') {
 // agencyzoom_log_ctc_call) when the call itself logged.
 // Must be a softphone target for the SAME contact the signed payload names.
 $target = transcript_target_load($callId);
-if (!is_array($target) || ($target['source'] ?? '') !== 'softphone') {
+if (!is_array($target)) {
+    // Transcript beat softphone_call_done (PB never resends): queue it to wait
+    // for the CTC logger's target, with the same source + contact checks.
+    // HMAC-verified above, so this can't be junk. Same seen/update bookkeeping
+    // as a normal delivery (no double-writes on a later re-send).
+    $earlyLock = transcript_lock($callId, $transcriptId);
+    $decision  = transcript_should_apply($callId, $transcriptId, $payload['summary'] ?? null);
+    $queued    = false;
+    if ($decision['apply']) {
+        $queued = transcript_retry_store('softphone', $callId, $callId, $payload, $decision['is_update'], [
+            'source' => 'softphone',
+            'crm_id' => $crmId,
+        ]);
+        if (!$queued) {
+            transcript_marker_restore($callId, $transcriptId, $decision['prev_fp']);
+        }
+    }
+    transcript_unlock($earlyLock);
+    api_log('softphone_transcript.early', ['reason' => $decision['apply'] ? 'no_target_yet' : $decision['reason'], 'queued' => $queued, 'call_id' => $callId]);
+    $respond();
+}
+if (($target['source'] ?? '') !== 'softphone') {
     api_log('softphone_transcript.skip', ['reason' => 'no_target_for_call', 'call_id' => $callId]);
     $respond();
 }

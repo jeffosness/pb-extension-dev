@@ -1070,11 +1070,20 @@ function pb_dev_payload_capture(string $kind, $payload): void
         $isDevInstall = strpos(str_replace('\\', '/', __DIR__), 'pb-extension-dev/') !== false;
         if (!$isDevInstall || !is_array($payload)) return;
         $json = json_encode(pb_mask_shape($payload), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        if (!is_string($json)) return;
-        if (strlen($json) > 16000) $json = substr($json, 0, 16000) . '…';
-        _pb_write_api_log('pb_payload_capture', ['kind' => $kind, 'shape_json' => $json]);
+        if (!is_string($json)) {
+            _pb_write_api_log('pb_payload_capture.failed', ['kind' => $kind, 'reason' => 'json:' . json_last_error_msg()]);
+            return;
+        }
+        $bytes = strlen($json);
+        // mb_strcut, never substr: a byte cut through a multibyte char (the
+        // mask's "…" is 3 bytes) makes the log line invalid UTF-8, and the
+        // logger's json_encode then drops it SILENTLY. That's why the first
+        // dev captures (2026-12-05) never appeared.
+        if ($bytes > 16000) $json = mb_strcut($json, 0, 16000, 'UTF-8') . '…';
+        _pb_write_api_log('pb_payload_capture', ['kind' => $kind, 'bytes' => $bytes, 'shape_json' => $json]);
     } catch (\Throwable $e) {
-        // capture is diagnostics only; never affect the webhook
+        // Diagnostics must never affect the webhook, but must not fail silently either.
+        _pb_write_api_log('pb_payload_capture.failed', ['kind' => $kind, 'reason' => get_class($e) . ': ' . substr($e->getMessage(), 0, 200)]);
     }
 }
 
@@ -1828,6 +1837,9 @@ function transcript_apply(array $target, array $payload, bool $isUpdate): bool
 // webhook, so a CRM/network blip at delivery time would otherwise lose it.
 const TRANSCRIPT_RETRY_BACKOFF = [300, 900, 3600];
 
+// Cap on queued retries before an EARLY transcript (no target yet) is refused.
+const TRANSCRIPT_RETRY_MAX_QUEUED = 500;
+
 // A queued retry holds the whole payload; refuse anything larger than this.
 const TRANSCRIPT_RETRY_MAX_BYTES = 1048576;
 
@@ -1847,8 +1859,14 @@ function transcript_log_ids(array $target, $call_id, $transcript_id): array
  * Queue a failed transcript write for the retry cron. One file per target +
  * transcript_id + summary, so an update never overwrites a pending original.
  * Returns false (and logs) when it can't be queued.
+ *
+ * $awaitTarget: the transcript arrived BEFORE its call was logged (PB can send
+ * api_transcript seconds before call_done: seen 2026-12-05, 8:07:13 vs
+ * 8:07:16), so no target exists yet. The item then waits for the target
+ * instead of being dropped, and every key/value in $awaitTarget must match the
+ * target once it appears (the same checks the webhook would have made).
  */
-function transcript_retry_store(string $kind, string $targetKey, $call_id, array $payload, bool $isUpdate): bool
+function transcript_retry_store(string $kind, string $targetKey, $call_id, array $payload, bool $isUpdate, ?array $awaitTarget = null): bool
 {
     $tid  = is_scalar($payload['transcript_id'] ?? null) ? (string)$payload['transcript_id'] : '';
     $json = json_encode($payload);
@@ -1859,6 +1877,9 @@ function transcript_retry_store(string $kind, string $targetKey, $call_id, array
     $reason = null;
     if ($path === null) {
         $reason = 'unusable_ids';
+    } elseif ($awaitTarget !== null && count(glob(transcripts_dir() . '/retry_*.json') ?: []) >= TRANSCRIPT_RETRY_MAX_QUEUED) {
+        // Backstop on top of the webhooks' own admission checks.
+        $reason = 'queue_full';
     } elseif (!is_string($json) || strlen($json) > TRANSCRIPT_RETRY_MAX_BYTES) {
         $reason = 'payload_too_large_or_invalid';
     } else {
@@ -1869,9 +1890,11 @@ function transcript_retry_store(string $kind, string $targetKey, $call_id, array
                 'call_id'    => is_scalar($call_id) ? (string)$call_id : null,
                 'is_update'  => $isUpdate,
                 'attempts'   => 0,
-                'next_at'    => time() + TRANSCRIPT_RETRY_BACKOFF[0],
+                // An early transcript waits for its call: check at the next
+                // cron tick rather than the first failure backoff.
+                'next_at'    => time() + ($awaitTarget !== null ? 60 : TRANSCRIPT_RETRY_BACKOFF[0]),
                 'payload'    => $payload,
-            ]);
+            ] + ($awaitTarget !== null ? ['await_target' => $awaitTarget] : []));
             return true;
         } catch (\Throwable $e) {
             $reason = 'write_failed';
@@ -1879,6 +1902,20 @@ function transcript_retry_store(string $kind, string $targetKey, $call_id, array
     }
     _pb_write_api_log('transcript_retry.store_failed', ['kind' => $kind, 'reason' => $reason, 'transcript_id' => $tid]);
     return false;
+}
+
+/**
+ * Does a target satisfy an early transcript's expectations? Each expected
+ * key must equal the target's value. `crm_id` also accepts Forth's legacy
+ * `forth_cid`, matching softphone_transcript.php's own contact check.
+ */
+function transcript_target_matches(array $target, array $expect): bool
+{
+    foreach ($expect as $k => $v) {
+        $have = ($k === 'crm_id') ? ($target['crm_id'] ?? $target['forth_cid'] ?? null) : ($target[$k] ?? null);
+        if (!is_scalar($have) || (string)$have === '' || !hash_equals((string)$v, (string)$have)) return false;
+    }
+    return true;
 }
 
 /**
@@ -1911,10 +1948,24 @@ function transcript_retry_run(?int $now = null): array
         $ids     = transcript_log_ids(is_array($target) ? $target : [], $item['call_id'] ?? null, $tid)
                  + ['kind' => $item['kind'] ?? null];
 
-        $lock = transcript_lock($key, $tid);
-        $drop = null;
+        $lock  = transcript_lock($key, $tid);
+        $drop  = null;
+        $await = is_array($item['await_target'] ?? null) ? $item['await_target'] : null;
+        if (!is_array($target) && $await !== null
+            && (int)($item['attempts'] ?? 0) + 1 < count(TRANSCRIPT_RETRY_BACKOFF)) {
+            // Arrived before its call logged; the call may still be in flight
+            // (or in the call-retry queue). Wait, don't drop.
+            $item['attempts'] = (int)($item['attempts'] ?? 0) + 1;
+            $item['next_at']  = $now + TRANSCRIPT_RETRY_BACKOFF[$item['attempts']];
+            try { atomic_write_json($file, $item); } catch (\Throwable $e) {}
+            transcript_unlock($lock);
+            $stats['failed']++;
+            continue;
+        }
         if (!is_array($target)) {
-            $drop = 'target_gone';
+            $drop = $await !== null ? 'target_never_appeared' : 'target_gone';
+        } elseif ($await !== null && !transcript_target_matches($target, $await)) {
+            $drop = 'await_mismatch';
         } else {
             $current = transcript_marker_fp($key, $tid);
             $mine    = transcript_summary_fp($payload['summary'] ?? null);
