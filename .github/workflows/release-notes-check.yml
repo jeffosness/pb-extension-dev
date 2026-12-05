@@ -1,0 +1,54 @@
+name: Release Notes Check
+
+# Every extension version ships with notes customers actually see in two
+# places: the in-extension "What's New" modal (chrome-extension/changelog.js)
+# and the store listing pasted into Chrome Web Store + Edge Add-ons
+# (chrome-extension/STORE_LISTING.md, between the PASTE markers). Jeff pastes
+# the listing straight from that file on every release (2026-12-05), so it must
+# always match the version being shipped.
+#
+# This fails a PR when manifest.json's version has no matching
+#   - "🆕 What's New in v<version>" heading inside the PASTE block, or
+#   - "<version>": entry in PB_CHANGELOG.
+# (Versions with no user-facing change still need both; say what changed, or
+# don't bump the version.)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Manifest version has matching store listing + changelog notes
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import json;print(json.load(open('chrome-extension/manifest.json'))['version'])")
+          echo "manifest.json version: $VERSION"
+
+          # The listing's PASTE block (what goes into both stores).
+          BLOCK=$(awk '/<!-- PASTE START/{f=1;next} /<!-- PASTE END/{f=0} f' chrome-extension/STORE_LISTING.md)
+          if [ -z "$BLOCK" ]; then
+            echo "::error::STORE_LISTING.md has no <!-- PASTE START --> ... <!-- PASTE END --> block."
+            exit 1
+          fi
+          FAIL=0
+          if ! grep -qF "What's New in v$VERSION" <<<"$BLOCK"; then
+            echo "::error::STORE_LISTING.md's pasteable listing has no \"What's New in v$VERSION\" section."
+            echo "Update the What's New block between the PASTE markers for this release, then paste it into both stores."
+            FAIL=1
+          fi
+          if ! grep -qE "^\s*\"$(sed 's/\./\\./g' <<<"$VERSION")\"\s*:" chrome-extension/changelog.js; then
+            echo "::error::chrome-extension/changelog.js has no \"$VERSION\" entry in PB_CHANGELOG."
+            FAIL=1
+          fi
+          [ "$FAIL" -eq 0 ] && echo "Release notes present for v$VERSION (store listing + in-extension changelog)."
+          exit $FAIL
