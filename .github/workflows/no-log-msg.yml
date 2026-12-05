@@ -15,15 +15,20 @@ name: No log_msg Reintroduction
 # someone re-added the function — both worse than the migrated api_log
 # pipeline. Fail-fast in CI is the right ergonomic.
 #
+# Second check (2026-12-05): the pre-#228 log file name must not appear
+# anywhere in the repo (code, config sample, docs, workflows) except
+# LESSONS.md (history) and SUPPORT_RUNBOOK.md (the one place that says
+# "ignore it"). #228 added the right answer but never deleted the old one, so
+# every new Claude session found a stale reference first and looked in the
+# wrong log. The failure mode is a stale pointer, not a stale call, so this
+# guards docs too. Runs on every PR (cheap) instead of only PHP paths.
+#
 # See SUPPORT_RUNBOOK.md for the log-triage workflow this enables.
 # See #228 for the full migration arc.
 
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'server/public/**/*.php'
-      - '.github/workflows/no-log-msg.yml'
   push:
     branches: [main]
   workflow_dispatch: {}
@@ -76,3 +81,22 @@ jobs:
           fi
 
           echo "No log_msg() reintroductions detected. #228 stays clean."
+
+      - name: Grep for references to the pre-#228 log file
+        run: |
+          set -euo pipefail
+          # Matches the old file name as a word; skips JS like `app.log_dir_mb`.
+          set +e
+          HITS=$(git grep -nIE '(^|[^A-Za-z0-9_])app\.log([^A-Za-z0-9_]|$)' -- .                    ':(exclude)LESSONS.md' ':(exclude)SUPPORT_RUNBOOK.md'                    ':(exclude).github/workflows/no-log-msg.yml' || true)
+          set -e
+          if [ -n "$HITS" ]; then
+            echo "::error::Reference to the pre-#228 log file found. There is ONE log:"
+            echo "::error::/opt/pb-extension{,-dev}/var/log/api.log (pb_log_dir() . '/api.log')."
+            echo ""
+            echo "Offending line(s):"
+            echo "$HITS" | sed 's/^/  /'
+            echo ""
+            echo "Point it at api.log, or at SUPPORT_RUNBOOK.md, which documents where logs live."
+            exit 1
+          fi
+          echo "No references to the pre-#228 log file. One log, one place."

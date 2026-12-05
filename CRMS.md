@@ -149,7 +149,7 @@ function scanMyNewCrmContacts(maxContacts) {
 
 3. **`pb_dialsession_or_fail($pat, $payload, $endpointLabel, $extraLog)`** — the specific shortcut for the PB `/dialsession` call path. It composes `describe_api_failure` + `api_log` + `api_error` and surfaces the provider's message to the extension as `pb_message`, which the popup renders in place of the generic wrapper message. Use this for any new dial-session launch endpoint you add.
 
-4. **`_pb_write_api_log($event, $fields)`** — logs to the same api.log destination bootstrap.php's `api_log` writes to, but works in **any** context (endpoint or webhook). Webhook handlers (`call_done.php`, `softphone_call_done.php`) intentionally avoid loading bootstrap.php to preserve their response-cycle behavior, so direct `api_log()` calls from webhook-invoked code (call loggers, etc.) fatal-error. Use `_pb_write_api_log` from anywhere that might run in a webhook context. `log_api_failure_from_tuple` already routes through it — you rarely need to call it directly.
+4. **`_pb_write_api_log($event, $fields)`** — logs to the same api.log destination bootstrap.php's `api_log` writes to, but works in **any** context (endpoint or webhook). Webhooks load `bootstrap.php` since #228 phase 1 (PR #236), so `api_log()` works there too; `_pb_write_api_log` is the safe choice in code that might also run from a CLI cron or a test. `log_api_failure_from_tuple` already routes through it — you rarely need to call it directly.
 
 **When you're calling something other than PB `/dialsession`:**
 
@@ -259,64 +259,68 @@ sudo chmod 0700 /var/lib/pb-extension-dev/tokens/{provider}
 
 #### Phase 3: Call Logging
 
-**Architecture:** `call_done.php` is a universal webhook handler — it MUST NOT contain provider-specific logic. Each L3 provider owns its call logging in a dedicated file:
+> **This section is the contract.** Rules elsewhere (code comments, older PRs, memory notes) that disagree with it are stale; fix them to match. The PhoneBurner webhook shapes are documented with real captures in the header of [`webhooks/call_done.php`](server/public/webhooks/call_done.php) (dial session) and [`webhooks/softphone_call_done.php`](server/public/webhooks/softphone_call_done.php) (click-to-call). Read those, never a hand-written example (LESSONS.md 2026-07-03 and 2026-12-05).
+
+**Architecture:** `call_done.php` is a universal webhook handler. It MUST NOT contain provider-specific logic; it dispatches on `$state['crm_name']` to one function per provider, each in a dedicated file:
 
 ```
-server/public/api/crm/{provider_dir}/{prefix}_call_logger.php
+server/public/api/crm/{provider_dir}/{prefix}_call_logger.php     (+ {prefix}_transcript_logger.php if the CRM gets transcripts)
 ```
 
-(HubSpot's file is `hs_call_logger.php` — file prefix follows the directory's `hs_helpers.php` convention. Close/Apollo use the directory name unchanged: `close_call_logger.php`, `apollo_call_logger.php`.)
+| Provider | File | Function | What it writes |
+|---|---|---|---|
+| HubSpot | `hubspot/hs_call_logger.php` | `hubspot_log_call` | **Only completes HubSpot tasks** (when `launch_source === 'queue-tasks'`). It never logs calls: PB's native HubSpot integration does, and writing our own would double-log. |
+| Close | `close/close_call_logger.php` | `close_log_call` | Call activity + outcome; transcript edits the activity note |
+| Apollo | `apollo/apollo_call_logger.php` | `apollo_log_call` | Call record (never validated end to end in prod) |
+| Forth | `forth/forth_call_logger.php` | `forth_log_call` | Call activity; transcript as a contact note |
+| AgencyZoom | `agencyzoom/agencyzoom_call_logger.php` | `agencyzoom_log_call` | Closes or creates a `call` task; transcript appended to it |
 
-The dispatcher in `call_done.php` is a simple switch on `$state['crm_name']` and dispatches to the provider-named log function:
-```php
-$crmName = $state['crm_name'] ?? '';
-if ($crmName === 'close') {
-    require_once __DIR__ . '/../api/crm/close/close_call_logger.php';
-    close_log_call($state, $payload, $lastCall, $status);
-}
-if ($crmName === 'hubspot') {
-    require_once __DIR__ . '/../api/crm/hubspot/hs_call_logger.php';
-    hubspot_log_call($state, $payload, $lastCall, $status);  // NOTE: hubspot_log_call, not hs_log_call
-}
-```
+The function is named after the **crm_name**, not the file prefix (`hubspot_log_call`, not `hs_log_call`):
 
-**Call logger function contract:** Each provider implements a function keyed on the crm_name (not the file prefix):
 ```php
 function {crm_name}_log_call(array $state, array $payload, array $lastCall, string $status): void
-// e.g. hubspot_log_call, close_log_call, apollo_log_call
 ```
 
-Parameters available:
-- `$state` — session state with `client_id`, `contacts_map`, `crm_name`
-- `$payload` — raw PB webhook payload (contains `contact.external_id`, `call_notes`, `recording_url_public`, `connected`)
-- `$lastCall` — parsed call data (`status`, `duration`, `call_id`)
-- `$status` — PB disposition text (e.g., "No Answer", "Appointment")
+- `$state`: session state (`client_id`, `session_token`, `contacts_map`, `crm_name`)
+- `$payload`: the raw `call_done` payload. It has **`contact.user_id`, `contact.external_id`, `call_notes`, `recording_url_public`, `connected`, `start_time`, `call_id`** and **NO `external_crm_data`**.
+- `$lastCall`: parsed `status`, `duration`, `call_id`
+- `$status`: PB disposition text (e.g. "No Answer")
 
-**Critical rules for call logger files:**
+**Rules (all mandatory):**
 
-1. **Self-contained curl** — use direct curl, not `{provider}_helpers.php`. Webhooks DO now include `bootstrap.php` (as of #228 phase 1), so `api_log()` is available, but `api_error()` still must be avoided — it exits with a non-200 which causes PhoneBurner to retry the webhook, double-logging the call. Use `api_log('event.name', [...])` for structured events, or `_pb_write_api_log('event.name', [...])` for defensive contexts (both write to `api.log`). See `close_call_logger.php` / `apollo_call_logger.php` for the canonical pattern.
+1. **Never make PhoneBurner see a failure.** Webhook code must not call `api_error()`, `exit` with a non-200, or let an exception escape. `call_done.php` wraps each logger in try/catch and always answers 200. Webhooks load `bootstrap.php` (since #228 phase 1, PR #236), so `api_log()` and `_pb_write_api_log()` both work.
+   - **Provider helpers are fine** (`{provider}_helpers.php`; Forth and AgencyZoom use theirs) **as long as they're pure**: no `api_error()` and no `*_or_fail` helpers. The old "self-contained curl" rule only existed because webhooks used to lack bootstrap.
+   - Loggers run synchronously after the session file is saved, so keep them fast: no extra API round-trips you don't need.
 
-2. **Identify the called contact via this three-tier lookup** (PB's `call_done` payload does NOT include `external_crm_data`, unlike `contact_displayed` — so the iteration pattern alone is not enough):
+2. **Identify the called record with the three-tier lookup, in this order.** Copy it from [`agencyzoom_call_logger.php`](server/public/api/crm/agencyzoom/agencyzoom_call_logger.php) (`agencyzoom_resolve_called_lead`) or [`hs_call_logger.php`](server/public/api/crm/hubspot/hs_call_logger.php), **not** from Close or Forth. Their tier 3 reads the PB record flat, a latent bug that's only harmless because tier 2 always matches for them (#281).
+   1. `external_crm` / `external_crm_data` on the payload, in case PB ever adds it to `call_done`.
+   2. `payload.contact.external_id`, **if your launch set `external_id`** on each PB contact. Close, Forth, Apollo and the generic scan (`dialsession_from_scan.php`, so L2 CRMs like AgencyZoom) do. For them this is the normal match.
+   3. `pb_api_call($pat, 'GET', '/contacts/' . $payload['contact']['user_id'])`. The record is **nested: `contacts.contacts[0].external_crm_data`**.
 
-   1. **Iterate any `external_crm` / `external_crm_data` in the payload** (forward-compat — if PB ever starts including it in `call_done`).
-   2. **Try `payload.contact.external_id`** as a candidate. Works ONLY if your provider's session-creation code explicitly set `external_id` on each PB contact (e.g., Apollo, Close). Don't add this for HubSpot — see warning below.
-   3. **Canonical fallback: fetch the PB contact by `user_id`.** Call `pb_api_call($pat, 'GET', '/contacts/' . $payload['contact']['user_id'])`. The response carries `external_crm_data` on the contact record — **nested under `response.contacts.contacts[0]`, not at the top level**. Walk that, find the `crm_id` that's a key in `state.contacts_map`.
+   Only accept an id that is a key in `$state['contacts_map']`.
+   - **Never use `$state['current']`:** `contact_displayed` for the NEXT contact fires before `call_done`.
+   - **`crm_name` in a row ≠ `$state['crm_name']`.** HubSpot company sessions store `state.crm_name = 'hubspot'`, but their rows say `hubspotcompany`. If you filter rows by `crm_name`, skip only rows naming a *different CRM*, never `hubspotcompany`/`hubspotdeal` for HubSpot. `crm_name` values are a stability contract; never rename one after it ships.
+   - **HubSpot: never set `external_id`** on PB contacts. Customers run HubSpot Data Sync + PB's native logger alongside us, and setting it disturbs PB dedup/merge. HubSpot relies on tier 3.
 
-   **Do NOT use `$state['current']`** — the `contact_displayed` webhook for the NEXT contact fires BEFORE `call_done`, so `current` points to the wrong person.
+3. **Handle token refresh inline**, and if the provider rotates refresh tokens (AgencyZoom does), under a per-client lock.
 
-   **For HubSpot specifically: do NOT add `external_id` to PB contacts at session creation as a shortcut.** Many customers run the HubSpot Data Sync app + PB's native HubSpot activity logger + our extension in parallel; setting `external_id` ourselves disturbs PB dedup/merge and risks duplicates and conflicts with those integrations. The user_id fallback recovers the same identity from PB's contact record without touching the contact-creation path.
+4. **Include `call_notes`** (user-entered notes).
 
-   See [hs_call_logger.php](server/public/api/crm/hubspot/hs_call_logger.php) for the reference implementation (PR #105). The PB-lookup fallback in [close_call_logger.php](server/public/api/crm/close/close_call_logger.php) was the original pattern but accesses `external_crm_data` at the top level — that's a latent bug; port the nested-shape walk back if Close ever falls through to it.
+5. **Include `recording_url_public`** for connected calls only. Upgrade http→https, and use the CRM's native recording field if it has one.
 
-3. **Handle token refresh inline** for long dial sessions (>1 hour).
+6. **Map PB statuses to CRM outcomes dynamically:** match existing outcomes case-insensitively, create if missing, cache per org.
 
-4. **Include `call_notes`** from the payload — user-entered notes during the call.
+7. **Transcripts are per CRM, by product decision.** Close, Forth and AgencyZoom get them via `api_transcript` (`transcript_done.php` + `transcript_target_store()` + `{prefix}_transcript_logger.php`, registered in the launch's `callbacks`). **HubSpot and Apollo do not**: they stay in PhoneBurner (decision 2026-11-27, ARCHITECTURE.md → Call transcripts). PB sends a transcript **once, with no retry**. Failed writes go to our retry queue (`transcript_retry.php`).
 
-5. **Include `recording_url_public`** from the payload — use the CRM's native recording field if available (e.g., Close has a dedicated `recording_url` field). Upgrade HTTP→HTTPS if needed. **TODO:** Add per-user setting to toggle recording links.
+8. **Retries:** PB's retry behaviour on a non-200 `call_done` is **unverified**, which is why rule 1 exists. Transient CRM failures are retried only where a provider built it (AgencyZoom: `azcall_*` + `agencyzoom_call_retry.php`). A shared queue for all CRMs is part of #281.
 
-6. **Map PB statuses to CRM outcomes/dispositions dynamically** — use the actual PB status text, match existing CRM outcomes case-insensitively, create if not found. Cache outcome IDs per org to avoid API calls on every webhook.
+9. **Click-to-call is a separate path with a different payload.** `softphone_call_done.php` is HMAC-signed, carries no session, and uses `contact.crm_id`/`crm_name`. Never parse the two envelopes with the same code (LESSONS.md 2026-07-03). See "Adding click-to-call (C2C)" below.
 
-7. **Never block the webhook** — wrap in try/catch in call_done.php. Always return 200 OK to PhoneBurner.
+10. **Test against real payloads.** A logger's end-to-end test must feed a captured `call_done` (and the PB contact-lookup shape), never a hand-built one. The AgencyZoom logger passed a hand-built test and skipped every real call (LESSONS.md 2026-12-05).
+
+11. **Bookkeeping:**
+    - Add the endpoint basenames that read your tokens (`call_done`, `transcript_done`, `transcript_retry`, any cron) to `token_read_whitelist()`.
+    - Keep log event names stable (`{crm}_call_log`, `{crm}_call_log.skip`); SUPPORT_RUNBOOK.md greps them.
 
 **CRM-specific notes:**
 

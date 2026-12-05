@@ -18,10 +18,22 @@ function ensure_dir($dir)
 }
 
 // NOTE: the log_msg function was deleted in #228 phase 4 (all callers
-// migrated to _pb_write_api_log / api_log). The `LOG_FILE` config key
-// (points at app.log) is now unused. See SUPPORT_RUNBOOK.md for the new
-// log-triage workflow (one file: api.log). CI enforces no-reintroduction
-// via .github/workflows/no-log-msg.yml.
+// migrated to _pb_write_api_log / api_log). Everything logs to ONE file,
+// pb_log_dir() . '/api.log' — see SUPPORT_RUNBOOK.md. The old LOG_FILE config
+// key and the pre-#228 log file are gone; CI (.github/workflows/no-log-msg.yml)
+// fails a PR that names that old file or calls the deleted log_msg again.
+
+/**
+ * The server's log directory: PB_LOG_DIR when defined, else <repo>/var/log
+ * (/opt/pb-extension{,-dev}/var/log on the VPS). Same rule api_log() and
+ * _pb_write_api_log() use, so api.log, token-audit.log and health/ always sit
+ * together.
+ */
+function pb_log_dir(): string
+{
+    $dir = defined('PB_LOG_DIR') ? (string)PB_LOG_DIR : (dirname(__DIR__, 2) . '/var/log');
+    return rtrim($dir, '/\\');
+}
 
 function json_input()
 {
@@ -306,7 +318,7 @@ function hs_token_path(string $client_id): string
 // Token audit log
 //
 // Every token read/write/delete logs a structured event to a SEPARATE log
-// file (NOT app.log) so we can keep it on a different retention schedule.
+// file (not api.log) so we can keep it on a different retention schedule.
 // Token VALUES are never logged — only the event metadata. The client_id is
 // hashed before logging so the log itself isn't a customer-identifier index.
 //
@@ -316,14 +328,12 @@ function hs_token_path(string $client_id): string
 // -------------------------------------------------------------------------
 
 /**
- * Return the path to the token-audit log file, co-located with app.log
- * but distinct so retention/rotation policy can differ.
+ * Return the path to the token-audit log file, next to api.log but separate
+ * so its retention (365 days) can differ.
  */
 function audit_token_log_path(): string
 {
-    $cfg = cfg();
-    $appLog = (string)($cfg['LOG_FILE'] ?? '/tmp/app.log');
-    return dirname($appLog) . '/token-audit.log';
+    return pb_log_dir() . '/token-audit.log';
 }
 
 /**
@@ -719,7 +729,7 @@ function pb_address_fields($addr): array {
 /**
  * Number of PB contacts that carry any address key — logged as `addr_sent` on
  * every L3 launch so "addresses silently stopped flowing" (a renamed CRM
- * field, a wrong guess) shows up in app.log. The key name deliberately avoids
+ * field, a wrong guess) shows up in api.log. The key name deliberately avoids
  * the substring "address", which redact_pii_recursive collapses.
  */
 function pb_count_contacts_with_addr(array $pbContacts): int {
@@ -956,7 +966,7 @@ if (!function_exists('redact_pii_recursive')) {
             '/^.*(first_name|last_name|full_name|contact_name)$/i',
             '/^.*crm_identifier.*$/i',
             // Agent-typed call notes / note bodies — a provider that echoes the
-            // submitted field back in a 4xx error must not leak them to app.log.
+            // submitted field back in a 4xx error must not leak them to api.log.
             '/^.*note.*$/i',
             '/^.*content.*$/i',
             '/^.*(ssn|social.?security).*$/i',

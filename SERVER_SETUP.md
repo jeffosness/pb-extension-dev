@@ -181,10 +181,11 @@ sudo nano /opt/pb-extension-dev/server/public/config.php
 Set:
 - `BASE_URL` → `https://extension-dev.phoneburner.biz`
 - `TOKENS_DIR` → `/var/lib/pb-extension-dev/tokens`
-- `LOG_FILE` → `/opt/pb-extension-dev/var/log/app.log`
 - `PB_WEBHOOK_SECRET` → the secret shared with PB's webhook config
 - OAuth credentials (`HS_CLIENT_ID`, `HS_CLIENT_SECRET`, `CLOSE_*`, `APOLLO_*`)
 - `DEBUG_MODE => false`
+
+There is no log setting: everything logs to `<repo>/var/log/api.log` (see SUPPORT_RUNBOOK.md).
 
 ### Prod
 
@@ -197,7 +198,6 @@ sudo nano /opt/pb-extension/server/public/config.php
 Set the same things, but with prod values:
 - `BASE_URL` → `https://extension.phoneburner.biz`
 - `TOKENS_DIR` → `/var/lib/pb-extension/tokens`
-- `LOG_FILE` → `/opt/pb-extension/var/log/app.log`
 - Same OAuth credentials (HubSpot/Close/Apollo apps support multiple redirect URIs, so dev and prod can share one app)
 
 ### Lock both files against accidental edits
@@ -542,10 +542,8 @@ Add log rotation (`/etc/logrotate.d/pb-extension`). Two blocks — token audit l
 # Explicitly listed (not a glob) to avoid overlap with the token-audit block
 # above. If you add a new *.log file under either env's var/log directory,
 # add it here too.
-/opt/pb-extension/var/log/app.log
 /opt/pb-extension/var/log/api.log
 /opt/pb-extension/var/log/php_errors.log
-/opt/pb-extension-dev/var/log/app.log
 /opt/pb-extension-dev/var/log/api.log
 /opt/pb-extension-dev/var/log/php_errors.log
 {
@@ -665,7 +663,7 @@ After all of the above, walk through this list. Each step should succeed cleanly
 - [ ] Hitting `https://extension.phoneburner.biz/tokens/anything` returns 403 (token dir blocked at vhost level)
 - [ ] Hitting `https://extension.phoneburner.biz/sessions/anything` returns 403
 - [ ] Loading the extension in Chrome (Developer Options toggle → prod), pasting a PAT, and clicking Connect HubSpot completes the OAuth flow and lands back on the extension popup with "Connected"
-- [ ] Launching a dial session against a real HubSpot record produces a session in PB, the Follow widget appears in the CRM tab, and `call_done` webhooks land in `/opt/pb-extension/var/log/app.log`
+- [ ] Launching a dial session against a real HubSpot record produces a session in PB, the Follow widget appears in the CRM tab, and `call_done` webhooks land in `/opt/pb-extension/var/log/api.log`
 
 ---
 
@@ -753,9 +751,9 @@ If migrating into AWS specifically, the only path that needs thought is the depl
 curl -s https://extension.phoneburner.biz/version.php | jq
 curl -s https://extension-dev.phoneburner.biz/version.php | jq
 
-# Watch live app log for an env
-sudo tail -f /opt/pb-extension/var/log/app.log
-sudo tail -f /opt/pb-extension-dev/var/log/app.log
+# Watch the live log for an env (api.log is the ONE log; see SUPPORT_RUNBOOK.md)
+tail -f /opt/pb-extension/var/log/api.log
+tail -f /opt/pb-extension-dev/var/log/api.log
 
 # Inspect a customer's connection state (replace client_id)
 sudo ls -la /var/lib/pb-extension/tokens/pb/

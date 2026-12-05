@@ -71,13 +71,10 @@ foreach ($requiredDirs as $label => $dir) {
   add_check($results, "$label writable", is_writable($dir), $dir);
 }
 
-// Log file check
-$logFile = $cfg['LOG_FILE'] ?? ($baseDir . '/metrics/app.log');
-$logDir = dirname($logFile);
-if (!is_dir($logDir)) {
-  @mkdir($logDir, 0775, true);
-}
-$logWriteOk = @file_put_contents($logFile, '[' . date('c') . "] healthcheck\n", FILE_APPEND);
-add_check($results, 'LOG_FILE writable', $logWriteOk !== false, $logFile);
+// Log directory check. Everything logs to <log dir>/api.log (same rule as
+// pb_log_dir() in utils.php; this file doesn't load utils). Checks the
+// directory only — never writes a line into a log.
+$logDir = defined('PB_LOG_DIR') ? (string)PB_LOG_DIR : (dirname(__DIR__, 2) . '/var/log');
+add_check($results, 'Log dir writable (api.log)', is_dir($logDir) && is_writable($logDir), $logDir);
 
 echo json_encode($results, JSON_PRETTY_PRINT);

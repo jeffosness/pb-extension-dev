@@ -630,7 +630,7 @@ chrome.runtime.sendMessage({ type: "FORCE_RESET_ALL_STATE" }, console.log);
 ```bash
 # Watch API logs: api.log is the ONE structured log for every endpoint,
 # webhook, call logger and cron (prod: /opt/pb-extension/var/log/api.log).
-# app.log is dead since #228. Triage recipes live in SUPPORT_RUNBOOK.md.
+# There is no other log (the pre-#228 one is gone). Recipes: SUPPORT_RUNBOOK.md.
 tail -f /opt/pb-extension-dev/var/log/api.log | jq
 
 # Watch SSE usage logs

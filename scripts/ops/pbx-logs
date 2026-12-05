@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# scripts/ops/pbx-logs: read-only log access for Claude sessions (and humans).
+#
+# Installed on the VPS as /usr/local/bin/pbx-logs and pinned to ONE ssh key in
+# ~jeff/.ssh/authorized_keys:
+#
+#   restrict,command="/usr/local/bin/pbx-logs" ssh-ed25519 AAAA... claude-logs-readonly
+#
+# so that key can do nothing but run this script (no shell, no port/agent/X11
+# forwarding, no pty). The script only READS the structured log (api.log and
+# its rotations) for one environment. It never evals input; the pattern is
+# passed to grep as a single argument after `--`.
+#
+# Usage (from a PC with the key + the `pbx-logs` ssh alias, see SUPPORT_RUNBOOK.md):
+#   ssh pbx-logs tail  dev  [N]          last N lines of api.log (default 50, max 2000)
+#   ssh pbx-logs grep  dev  <regex>      matching lines in api.log (last 500)
+#   ssh pbx-logs grepall prod <regex>    same, across api.log + rotated api.log.N(.gz)
+#   ssh pbx-logs files dev               list the log directory
+#
+# env is dev | prod. Everything after the env is the regex (spaces allowed).
+
+set -euo pipefail
+
+usage() {
+  echo "usage: tail <dev|prod> [N] | grep <dev|prod> <regex> | grepall <dev|prod> <regex> | files <dev|prod>" >&2
+  exit 2
+}
+
+cmd_line="${SSH_ORIGINAL_COMMAND:-$*}"
+[ -n "$cmd_line" ] || usage
+
+# Split off the first two words; the rest (verbatim) is the argument.
+read -r sub env rest <<<"$cmd_line" || true
+
+case "$env" in
+  dev)  dir=/opt/pb-extension-dev/var/log ;;
+  prod) dir=/opt/pb-extension/var/log ;;
+  *)    usage ;;
+esac
+log="$dir/api.log"
+
+case "$sub" in
+  tail)
+    n="${rest:-50}"
+    [[ "$n" =~ ^[0-9]{1,4}$ ]] || usage
+    (( n > 2000 )) && n=2000
+    exec tail -n "$n" -- "$log"
+    ;;
+  grep)
+    [ -n "$rest" ] || usage
+    grep -E -- "$rest" "$log" | tail -n 500 || true
+    ;;
+  grepall)
+    [ -n "$rest" ] || usage
+    # Oldest rotation first so output reads chronologically.
+    for f in $(ls -1r "$dir"/api.log.* 2>/dev/null) "$log"; do
+      case "$f" in
+        *.gz) zcat -- "$f" ;;
+        *)    cat -- "$f" ;;
+      esac
+    done | grep -E -- "$rest" | tail -n 500 || true
+    ;;
+  files)
+    exec ls -l -- "$dir"
+    ;;
+  *)
+    usage
+    ;;
+esac
