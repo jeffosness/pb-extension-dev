@@ -454,7 +454,7 @@ Push any commit to `main` (or use the workflow's "Run workflow" button) and watc
 
 ```bash
 sudo journalctl -u apache2 -f &
-tail -f /opt/pb-extension-dev/var/log/app.log &
+tail -f /opt/pb-extension-dev/var/log/api.log &
 ```
 
 Should see `[deploy]` log lines indicating success, then the next `state.php` request returning the new commit hash via `version.php`.
@@ -650,7 +650,7 @@ For each integrated CRM provider, register an OAuth app and add **both** dev and
 
 ## 12. Verification checklist
 
-After all of the above, walk through this list. Each step should succeed cleanly. If anything fails, the most useful diagnostic is `sudo tail -f /var/log/apache2/{extension-,extension-dev-}error.log` and `tail -f /opt/pb-extension-dev/var/log/app.log`.
+After all of the above, walk through this list. Each step should succeed cleanly. If anything fails, the most useful diagnostic is `sudo tail -f /var/log/apache2/{extension-,extension-dev-}error.log` and `tail -f /opt/pb-extension-dev/var/log/api.log`.
 
 - [ ] `curl https://extension.phoneburner.biz/health.php` returns `{"ok": true, ...}`
 - [ ] `curl https://extension-dev.phoneburner.biz/health.php` returns `{"ok": true, ...}`

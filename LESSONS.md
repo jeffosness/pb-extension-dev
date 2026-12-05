@@ -354,6 +354,14 @@ Broader lesson — **when a class of failure repeats, the fix isn't "another LES
 
 ---
 
+## 2026-12-05 — AgencyZoom call logger passed live tests, then skipped every real call
+
+**What happened:** #278 (AgencyZoom call logging) was verified end to end against a live AgencyZoom account, reviewed by two hostile Claude lenses and two Codex passes, and merged. Jeff's first two real dev dial sessions logged nothing: both calls hit `agencyzoom_call_log.skip reason=contact_not_in_contacts_map`. PhoneBurner's `call_done` carries no `external_crm_data`. The resolver had copied Forth's *flat* PB-contact lookup, but the record is nested under `contacts.contacts[0]`. A review fix had also dropped the `contact.external_id` path, which for scan launches *is* the lead id. Fixed in #280 by porting HubSpot's proven order (payload ECD → `external_id` → nested PB lookup).
+
+**Why we didn't catch it:** The "live" test drove the real AgencyZoom API but built the PhoneBurner side by hand, and the hand-built `call_done` included `external_crm_data`, the one field the real webhook never sends. Every reviewer reasoned from the same code, not from a real payload. The memory note `reference_pb_webhook_contact_id_lookup` already documented the asymmetry and the nested shape; it wasn't consulted. Separately, CLAUDE.md still said to `tail app.log`, a log dead since #228 (SUPPORT_RUNBOOK.md had it right), which cost a round-trip finding the logs.
+
+**Process change:** A new call logger's end-to-end test must feed a captured real `call_done` payload (or the PB contact-lookup shape), never a hand-written one. The resolver now has a unit test for the real shape (`call_done_shape_resolves_via_external_id`). The stale `app.log` instructions in CLAUDE.md, SERVER_SETUP.md and the PR template now point to `api.log`. A shared resolver for all loggers (HubSpot, Close and Forth each carry their own copy, and Close's has the same latent flat-lookup bug) is worth doing but is not part of this fix.
+
 ## Template for new entries
 
 ```markdown

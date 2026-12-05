@@ -108,7 +108,7 @@ See [TESTING.md](../TESTING.md) for what's covered today, how to run locally, an
   Examples:
     - [ ] Refresh `extension.phoneburner.biz/metrics/crm_usage_dashboard.php`
           and confirm the "Anomalies" count reflects the expected change.
-    - [ ] `sudo grep '<pattern>' /opt/pb-extension/var/log/app.log | tail`
+    - [ ] `sudo grep '<pattern>' /opt/pb-extension/var/log/api.log | tail`
           shows the expected shape.
     - [ ] Trigger a click-to-call and disposition it; confirm both events
           reach the dashboard.
