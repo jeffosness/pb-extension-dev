@@ -136,6 +136,7 @@ If your PR modifies any of these, the **Security Impact CI check** requires you 
 - `server/public/api/**/oauth_*.php` (any OAuth start/finish/disconnect endpoint)
 - `server/public/api/**/*_call_logger.php` (call loggers — they load tokens to call provider APIs)
 - `server/public/api/core/oauth_pb_save.php`, `oauth_pb_clear.php` (PAT save/clear)
+- `server/public/api/crm/*/save_credentials.php`, `save_api_key.php` (pasted API keys and logins for non-OAuth providers: Forth, Apollo, AgencyZoom)
 - `server/public/webhooks/*.php` (webhook handlers — they load session state, sometimes tokens)
 - `server/public/sse.php` (handles temp-code → session-token exchange)
 - `SECURITY.md` itself

@@ -72,9 +72,9 @@ These aren't covered yet but should be, in priority order. Each has a specific r
 
 1. **`redact_pii_recursive()`** (severity: high — PII leakage). Lives in `api/core/bootstrap.php` rather than `utils.php`. `bootstrap.php` sends CORS headers and assumes an HTTP request context, so it can't be blindly `require_once`'d from a test bootstrap. Right approach is probably to extract the function to `utils.php` (or a new `redact.php` includable from both bootstrap and tests), then test it in isolation.
 
-2. **`rate_limit_or_fail()`** (severity: medium — abuse protection). Filesystem + time-dependent. Needs a cache-dir override (env var or config injection) so tests don't collide with each other or with production paths.
+2. **`rate_limit_or_fail()`** (severity: medium — abuse protection). *Partly covered since PR #296:* `ClientIdAndRateLimitTest` tests `rate_limit_check()` (limit, denied requests not counted) using random keys so runs don't collide, plus `rate_limit_ip_key()`. Still untested: the `_or_fail` wrapper's 429 + `Retry-After` (it exits via `api_error()`), and concurrent requests.
 
-3. **`get_client_id_or_fail()`** (severity: medium — input validation). Calls `api_error()` on failure, which lives in `bootstrap.php` and calls `exit`. Testable via `expectException` after wrapping the exit path, or via extracting the validation logic separately.
+3. **`get_client_id_or_fail()`** (severity: medium — input validation). *Covered since PR #296* by extracting the validation into `normalize_client_id()` (tested in `ClientIdAndRateLimitTest`); only the 400 exit path itself is untested.
 
 4. **Provider `*_helpers.php` functions** (severity: low, but useful). Each L3 provider has API interaction code. Not currently tested; would benefit from mocking the underlying HTTP calls.
 

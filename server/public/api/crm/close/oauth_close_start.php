@@ -19,6 +19,9 @@ $data = json_input();
 
 $client_id = get_client_id_or_fail($data);
 rate_limit_or_fail($client_id, 30);
+// client_id is caller-chosen: also limit per IP, so rotating client_ids can't
+// write unlimited OAuth state files (PR #296).
+rate_limit_or_fail(rate_limit_ip_key(), 20);
 
 $closeClientId = $cfg['CLOSE_CLIENT_ID'] ?? null;
 $baseUrl       = $cfg['BASE_URL'] ?? null;

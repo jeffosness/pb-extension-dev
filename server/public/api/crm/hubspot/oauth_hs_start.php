@@ -18,6 +18,9 @@ $data = json_input();
 $client_id = get_client_id_or_fail($data);
 // Each call now writes a state file, so cap it like the Close/Apollo starts.
 rate_limit_or_fail($client_id, 30);
+// client_id is caller-chosen: also limit per IP, so rotating client_ids can't
+// write unlimited OAuth state files (PR #296).
+rate_limit_or_fail(rate_limit_ip_key(), 20);
 
 $hsClientId = $cfg['HS_CLIENT_ID'] ?? null;
 $hsScopes   = $cfg['HS_SCOPES'] ?? null;

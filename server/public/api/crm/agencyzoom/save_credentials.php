@@ -24,7 +24,7 @@ $client_id = get_client_id_or_fail($data);
 // an open login oracle against AgencyZoom, or a way to lock out a rep's
 // AgencyZoom account with bad passwords.
 rate_limit_or_fail($client_id, 10);
-rate_limit_or_fail('ip:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'), 10);
+rate_limit_or_fail(rate_limit_ip_key(), 10);
 
 $username = trim((string)($data['agencyzoom_username'] ?? ''));
 $password = (string)($data['agencyzoom_password'] ?? '');
