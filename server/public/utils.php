@@ -74,18 +74,27 @@ function get_client_id_or_fail($from = null)
         $client_id = $_SERVER['HTTP_X_CLIENT_ID'];
     }
 
-    if (!$client_id || !is_scalar($client_id)) {
+    $clean = normalize_client_id($client_id);
+    if ($clean === null) {
         json_response(['ok' => false, 'error' => 'Missing client_id'], 400);
     }
+    return $clean;
+}
 
-    // Keep it filesystem-safe. A value made only of other characters would
-    // sanitize to '' and send every such caller to the same token/session
-    // file name, so reject it instead.
-    $client_id = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$client_id);
-    if ($client_id === '') {
-        json_response(['ok' => false, 'error' => 'Missing client_id'], 400);
+/**
+ * The filesystem-safe form of a caller-supplied client_id, or null when there
+ * isn't a usable one: missing, falsy ("0"), not a scalar, or made only of
+ * characters we strip (which would otherwise send every such caller to the
+ * same token/session file name). Pure, so it can be unit-tested;
+ * get_client_id_or_fail() turns null into a 400.
+ */
+function normalize_client_id($client_id): ?string
+{
+    if (!$client_id || !is_scalar($client_id)) {
+        return null;
     }
-    return $client_id;
+    $clean = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$client_id);
+    return $clean === '' ? null : $clean;
 }
 
 // -------------------------
@@ -2173,22 +2182,56 @@ function rate_limit_check(string $client_id, int $maxPerMinute = 60): bool {
     $cacheFile = $cacheDir . '/rl_' . hash('sha256', $client_id . ':' . $scope) . '.txt';
     $now = time();
     $window = $now - 60;  // 60-second rolling window
-    
-    // Read existing timestamps
-    $data = @file_get_contents($cacheFile);
+
+    // Read-modify-write under ONE exclusive lock. Reading unlocked and writing
+    // with LOCK_EX let concurrent requests all read the same short list, all
+    // pass, and overwrite each other's timestamps, so a parallel burst sailed
+    // past the limit (PR #296 review).
+    $fh = @fopen($cacheFile, 'c+');
+    if ($fh === false) {
+        return true; // can't track (same fail-open behavior as before)
+    }
+    @flock($fh, LOCK_EX);
+    $data  = stream_get_contents($fh);
     $times = $data ? array_map('intval', explode(',', trim($data))) : [];
-    
+
     // Filter to timestamps within the rolling window
-    $times = array_filter($times, fn($t) => $t > $window);
-    
-    // Check if under limit
+    $times = array_values(array_filter($times, fn($t) => $t > $window));
+
     $underLimit = count($times) < $maxPerMinute;
-    
-    // Add current timestamp and write back
-    $times[] = $now;
-    @file_put_contents($cacheFile, implode(',', $times), LOCK_EX);
-    
+
+    // Only allowed requests use up the budget, so one noisy client behind a
+    // shared IP (office NAT) is held at the limit instead of locking everyone
+    // out for as long as it keeps retrying.
+    if ($underLimit) {
+        $times[] = $now;
+    }
+    ftruncate($fh, 0);
+    rewind($fh);
+    fwrite($fh, implode(',', $times));
+    fflush($fh);
+    @flock($fh, LOCK_UN);
+    fclose($fh);
+
     return $underLimit;
+}
+
+/**
+ * Rate-limit key for the caller's IP, for endpoints where client_id is
+ * caller-chosen (credential saves, OAuth starts). IPv6 callers are keyed by
+ * their /64: one connection usually owns a whole /64, so keying by the full
+ * address would hand an attacker a fresh budget per address.
+ */
+function rate_limit_ip_key(?string $ip = null): string {
+    $ip = $ip ?? (string)($_SERVER['REMOTE_ADDR'] ?? '');
+    $bin = @inet_pton($ip);
+    if ($bin === false) {
+        return 'ip:unknown';
+    }
+    if (strlen($bin) === 16) {
+        return 'ip6:' . bin2hex(substr($bin, 0, 8));
+    }
+    return 'ip:' . $ip;
 }
 
 /**

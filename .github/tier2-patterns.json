@@ -9,6 +9,7 @@
     "^server/public/api/.*oauth_.*\\.php$",
     "^server/public/api/.*_call_logger\\.php$",
     "^server/public/api/core/oauth_pb_(save|clear)\\.php$",
+    "^server/public/api/crm/[^/]+/save_(credentials|api_key)\\.php$",
     "^SECURITY\\.md$"
   ]
 }

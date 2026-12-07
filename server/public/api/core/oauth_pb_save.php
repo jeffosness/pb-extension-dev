@@ -15,7 +15,7 @@ $client_id = get_client_id_or_fail($data);
 // client_ids turns this endpoint into an unlimited key-checking oracle against
 // PhoneBurner, sent from our server (same rule as agencyzoom/save_credentials.php).
 rate_limit_or_fail($client_id, 30);
-rate_limit_or_fail('ip:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'), 20);
+rate_limit_or_fail(rate_limit_ip_key(), 20);
 $pat       = $data['pat'] ?? null;
 
 if (!$pat) {
