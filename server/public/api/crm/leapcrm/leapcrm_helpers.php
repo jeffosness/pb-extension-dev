@@ -147,20 +147,53 @@ if (!defined('LEAPCRM_APP_BASE')) {
 }
 // PhoneBurner's per-session cap (parity with every other provider).
 if (!defined('LEAPCRM_SESSION_CAP')) define('LEAPCRM_SESSION_CAP', 500);
-// Pages of 100 jobs we're willing to read per launch. 20 pages = 2,000 jobs,
-// about 20 requests against Leap's 60/minute default.
+// Pages of 100 jobs we're willing to read per launch. 20 pages = 2,000 jobs.
 if (!defined('LEAPCRM_MAX_PAGES')) define('LEAPCRM_MAX_PAGES', 20);
+// Stop reading jobs after this long and dial what we have (newest first), so
+// a slow Leap can't hold the request (and an Apache worker) indefinitely.
+if (!defined('LEAPCRM_SCAN_BUDGET_S')) define('LEAPCRM_SCAN_BUDGET_S', 40);
+// Pages of 100 read for stages / flags. Real accounts have far fewer than 100
+// of either; this only guards against an unexpectedly long list.
+if (!defined('LEAPCRM_MAX_LIST_PAGES')) define('LEAPCRM_MAX_LIST_PAGES', 5);
+// Longest cooldown we accept (a year), so a crafted setting can't overflow.
+if (!defined('LEAPCRM_MAX_COOLDOWN_S')) define('LEAPCRM_MAX_COOLDOWN_S', 365 * 86400);
 
 /**
- * GET with one retry after a 429 (Leap's default limit is 60/minute).
+ * GET with one short retry after a 429 (Leap's default limit is 60/minute).
+ * Honors Retry-After only when it's short; otherwise returns the 429 so the
+ * caller can stop early instead of sleeping through a per-minute window.
  */
 function leapcrm_api_get_json_retry(string $apiKey, string $path, int $timeout = 20): array {
   $res = leapcrm_api_get_json($apiKey, $path, $timeout);
   if ($res[0] === 429) {
-    sleep(3);
+    sleep(2);
     $res = leapcrm_api_get_json($apiKey, $path, $timeout);
   }
   return $res;
+}
+
+/**
+ * GET every page of a list endpoint (stages, flags) up to $maxPages.
+ * Returns [$httpCode, $allItems|null, $lastJson, $lastInfo]: on any page
+ * failing, the failing page's code/json/info and null items, so callers
+ * treat a partial list as a failure (a missing flag must never pass silently).
+ */
+function leapcrm_api_get_all(string $apiKey, string $path, int $maxPages = LEAPCRM_MAX_LIST_PAGES): array {
+  $items = [];
+  $sep = strpos($path, '?') === false ? '?' : '&';
+  for ($page = 1; $page <= $maxPages; $page++) {
+    [$code, $json, , $info] = leapcrm_api_get_json_retry($apiKey, $path . $sep . 'limit=100&page=' . $page);
+    if ($code < 200 || $code >= 300 || !is_array($json['data'] ?? null)) {
+      return [$code, null, $json, $info];
+    }
+    array_push($items, ...$json['data']);
+    $last = (int)($json['meta']['pagination']['total_pages'] ?? 1);
+    if ($page >= $last || !$json['data']) {
+      return [$code, $items, $json, $info];
+    }
+  }
+  // More pages than we're willing to read: refuse rather than use a partial list.
+  return [0, null, ['message' => 'list longer than ' . ($maxPages * 100) . ' items'], ['http_code' => 0, 'raw_body' => '']];
 }
 
 /**
@@ -171,35 +204,39 @@ function leapcrm_record_url($customerId, $jobId): string {
     . '/job/' . rawurlencode((string)$jobId) . '/overview';
 }
 
-/** Cooldown setting → seconds. Unknown units count as hours. */
+/** Cooldown setting → seconds, capped at a year. Unknown units count as hours. */
 function leapcrm_cooldown_seconds($value, $unit): int {
-  $value = max(0, (int)$value);
+  $value = is_numeric($value) ? (float)$value : 0.0;
   $mult = ['minutes' => 60, 'hours' => 3600, 'days' => 86400][(string)$unit] ?? 3600;
-  return $value * $mult;
+  $secs = max(0.0, $value) * $mult;
+  return (int)min($secs, (float)LEAPCRM_MAX_COOLDOWN_S);
 }
 
 /**
- * Trim GET /workflow/stages and GET /flags?flag_for=customer responses to what
- * the settings screen needs.
+ * Stage items (from leapcrm_api_get_all on /workflow/stages) → what the
+ * settings screen and the launch need, sorted by workflow then position. Both
+ * endpoints use this, so the default stage is the same in both.
  */
-function leapcrm_stage_options($json): array {
+function leapcrm_stage_options(array $items): array {
   $out = [];
-  foreach ((is_array($json) && is_array($json['data'] ?? null)) ? $json['data'] : [] as $s) {
-    if (!is_array($s) || (string)($s['code'] ?? '') === '') continue;
+  foreach ($items as $s) {
+    if (!is_array($s) || !is_scalar($s['code'] ?? null) || (string)$s['code'] === '') continue;
     $out[] = [
       'code'        => (string)$s['code'],
       'name'        => (string)($s['name'] ?? ''),
-      'workflow_id' => isset($s['workflow_id']) ? (int)$s['workflow_id'] : null,
+      'workflow_id' => isset($s['workflow_id']) ? (int)$s['workflow_id'] : 0,
       'position'    => (int)($s['position'] ?? 0),
       'jobs_count'  => isset($s['jobs_count']) ? (int)$s['jobs_count'] : null,
     ];
   }
+  usort($out, fn($a, $b) => [$a['workflow_id'], $a['position']] <=> [$b['workflow_id'], $b['position']]);
   return $out;
 }
 
-function leapcrm_flag_options($json): array {
+/** Customer-flag items (from /flags?flag_for=customer) → [{id, title}]. */
+function leapcrm_flag_options(array $items): array {
   $out = [];
-  foreach ((is_array($json) && is_array($json['data'] ?? null)) ? $json['data'] : [] as $f) {
+  foreach ($items as $f) {
     if (!is_array($f) || empty($f['id'])) continue;
     if (($f['for'] ?? 'customer') !== 'customer') continue;
     $out[] = ['id' => (int)$f['id'], 'title' => (string)($f['title'] ?? '')];
@@ -207,25 +244,37 @@ function leapcrm_flag_options($json): array {
   return $out;
 }
 
+/** Scalar members of a saved list, as strings (drops nested arrays/objects). */
+function leapcrm_scalar_list($v): array {
+  if (!is_array($v)) return [];
+  return array_values(array_map('strval', array_filter($v, 'is_scalar')));
+}
+
 /**
  * Saved preferences (user_settings crm_preferences.leapcrm) → the settings we
- * launch with. Every value is checked against the account's real stages and
- * flags, and anything missing gets a default:
+ * launch with, checked against the account's real stages and flags.
+ *
+ * Defaults apply ONLY when nothing was ever chosen:
  *   stage_codes       → the stage named "Lead", else the first stage
- *   exclude_flag_ids  → the customer flag named "DNC" (only when never saved;
- *                       saving an empty list means "exclude nothing")
+ *   exclude_flag_ids  → the customer flag named "DNC" (saving [] means
+ *                       "exclude nothing")
  *   cooldown          → 0 (off), unit hours
  *   max_attempts      → 0 (off)
+ *
+ * A stage or excluded flag that was chosen but no longer exists is NOT
+ * silently dropped or replaced: it's reported in 'missing_stage_codes' /
+ * 'missing_flag_ids' so the launch can refuse (dialing a different list, or
+ * no longer excluding DNC, must never happen quietly). Excluded flag ids are
+ * kept even when missing: excluding a flag nobody has is harmless.
  */
 function leapcrm_prefs_normalize($saved, array $stages, array $flags): array {
   $saved = is_array($saved) ? $saved : [];
 
-  $stageCodes = array_column($stages, 'code');
-  $codes = array_values(array_intersect(
-    array_map('strval', is_array($saved['stage_codes'] ?? null) ? $saved['stage_codes'] : []),
-    $stageCodes
-  ));
-  if (!$codes && $stages) {
+  $stageCodes   = array_column($stages, 'code');
+  $chosenStages = array_values(array_unique(leapcrm_scalar_list($saved['stage_codes'] ?? null)));
+  $codes        = array_values(array_intersect($chosenStages, $stageCodes));
+  $missingStages = array_values(array_diff($chosenStages, $stageCodes));
+  if (!$chosenStages && $stages) {
     $lead = null;
     foreach ($stages as $s) {
       if (strcasecmp(trim($s['name']), 'Lead') === 0) { $lead = $s['code']; break; }
@@ -235,23 +284,27 @@ function leapcrm_prefs_normalize($saved, array $stages, array $flags): array {
 
   $flagIds = array_column($flags, 'id');
   if (array_key_exists('exclude_flag_ids', $saved) && is_array($saved['exclude_flag_ids'])) {
-    $exclude = array_values(array_intersect(array_map('intval', $saved['exclude_flag_ids']), $flagIds));
+    $exclude = array_values(array_unique(array_filter(array_map('intval', leapcrm_scalar_list($saved['exclude_flag_ids'])), fn($i) => $i > 0)));
   } else {
     $exclude = [];
     foreach ($flags as $f) {
       if (strcasecmp(trim($f['title']), 'DNC') === 0) $exclude[] = $f['id'];
     }
   }
+  $missingFlags = array_values(array_diff($exclude, $flagIds));
 
-  $unit = (string)($saved['cooldown_unit'] ?? 'hours');
+  $unit = is_scalar($saved['cooldown_unit'] ?? null) ? (string)$saved['cooldown_unit'] : 'hours';
   if (!in_array($unit, ['minutes', 'hours', 'days'], true)) $unit = 'hours';
+  $value = is_numeric($saved['cooldown_value'] ?? null) ? (int)min(max(0, (float)$saved['cooldown_value']), 525600) : 0;
 
   return [
-    'stage_codes'      => array_values(array_unique($codes)),
-    'exclude_flag_ids' => array_values(array_unique($exclude)),
-    'cooldown_value'   => max(0, (int)($saved['cooldown_value'] ?? 0)),
-    'cooldown_unit'    => $unit,
-    'max_attempts'     => max(0, (int)($saved['max_attempts'] ?? 0)),
+    'stage_codes'         => $codes,
+    'exclude_flag_ids'    => $exclude,
+    'cooldown_value'      => $value,
+    'cooldown_unit'       => $unit,
+    'max_attempts'        => is_numeric($saved['max_attempts'] ?? null) ? (int)min(max(0, (float)$saved['max_attempts']), 1000) : 0,
+    'missing_stage_codes' => $missingStages,
+    'missing_flag_ids'    => $missingFlags,
   ];
 }
 
@@ -277,6 +330,8 @@ function leapcrm_pb_phone_type(string $leapLabel): array {
  * customer. Phones: digits only, deduped, cell numbers first (like Forth: the
  * first cell is the primary), otherwise Leap's order. Each phone is
  * ['number' => digits, 'phone_type' => PB type, 'phone_label' => PB label].
+ * 'flags_known' is false when Leap didn't return the customer's flags list,
+ * so callers can fail closed instead of treating it as "no flags".
  */
 function leapcrm_job_contact($job): ?array {
   if (!is_array($job) || empty($job['id']) || !is_array($job['customer'] ?? null)) return null;
@@ -296,22 +351,26 @@ function leapcrm_job_contact($job): ?array {
   }
   $phones = array_merge($cells, $others);
 
+  $flagsKnown = is_array($c['flags']['data'] ?? null);
   $flagIds = [];
-  foreach (is_array($c['flags']['data'] ?? null) ? $c['flags']['data'] : [] as $f) {
-    if (!empty($f['id'])) $flagIds[] = (int)$f['id'];
+  foreach ($flagsKnown ? $c['flags']['data'] : [] as $f) {
+    if (is_array($f) && !empty($f['id'])) $flagIds[] = (int)$f['id'];
   }
 
-  $a = is_array($job['address'] ?? null) ? $job['address'] : null;
+  // Address: only keys Leap actually gave us a value for (null → omitted), so
+  // pb_address_fields never clears a PB field Leap didn't speak for. Leap's
+  // state/country are objects, null when unknown.
   $address = null;
+  $a = is_array($job['address'] ?? null) ? $job['address'] : null;
   if ($a) {
-    $address = [
+    $address = array_filter([
       'address1' => $a['address'] ?? null,
       'address2' => $a['address_line_1'] ?? null,
       'city'     => $a['city'] ?? null,
       'state'    => is_array($a['state'] ?? null) ? ($a['state']['code'] ?? null) : null,
       'zip'      => $a['zip'] ?? null,
       'country'  => is_array($a['country'] ?? null) ? ($a['country']['code'] ?? null) : null,
-    ];
+    ], fn($v) => $v !== null);
   }
 
   return [
@@ -323,6 +382,7 @@ function leapcrm_job_contact($job): ?array {
     'email'       => trim((string)($c['email'] ?? '')),
     'phones'      => $phones,
     'flag_ids'    => $flagIds,
+    'flags_known' => $flagsKnown,
     'address'     => $address,
   ];
 }
@@ -330,18 +390,25 @@ function leapcrm_job_contact($job): ?array {
 /**
  * Decide which jobs from one page go into the session. Pure: no I/O.
  *
+ * We call PEOPLE, so everything that protects a person is per customer:
+ *   - the customer's newest job in the scan decides for that customer; their
+ *     older jobs are never dialed in the same session, even if the newest one
+ *     was skipped (cooldown, attempts, missing phone)
+ *   - cooldown and attempts read the call history by customer id
+ *
  * $filters: exclude_flag_ids (int[]), only_flag_id (int, 0 = any),
  *           cooldown_seconds (int, 0 = off), max_attempts (int, 0 = off)
- * $calls:   this user's call history, job_id => ['last' => unix ts, 'n' => attempts]
+ * $calls:   this user's call history, customer_id => ['last' => unix ts, 'n' => attempts]
  * $state:   carried across pages: ['selected' => contact[], 'customers' => [id => true],
- *           'counts' => [...]]
- * Jobs arrive newest first; one job per customer (the newest); stop at $cap.
+ *           'jobs' => [id => true], 'counts' => [...]]
+ * Jobs arrive newest first; stop at $cap.
  */
 function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now, array &$state, int $cap = LEAPCRM_SESSION_CAP): void {
-  $state += ['selected' => [], 'customers' => [], 'counts' => []];
+  $state += ['selected' => [], 'customers' => [], 'jobs' => [], 'counts' => []];
   $state['counts'] += [
-    'scanned' => 0, 'excluded_flag' => 0, 'not_test_flag' => 0, 'no_phone' => 0,
-    'duplicate_customer' => 0, 'called_recently' => 0, 'attempts_reached' => 0,
+    'scanned' => 0, 'unreadable' => 0, 'repeated_job' => 0, 'duplicate_customer' => 0,
+    'flags_unknown' => 0, 'excluded_flag' => 0, 'not_test_flag' => 0, 'no_phone' => 0,
+    'called_recently' => 0, 'attempts_reached' => 0,
   ];
   $exclude  = array_map('intval', $filters['exclude_flag_ids'] ?? []);
   $only     = (int)($filters['only_flag_id'] ?? 0);
@@ -351,14 +418,28 @@ function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now
   foreach ($jobs as $job) {
     if (count($state['selected']) >= $cap) return;
     $contact = leapcrm_job_contact($job);
-    if ($contact === null) continue;
+    if ($contact === null) { $state['counts']['unreadable']++; continue; }
+
+    // Newest-first pages can shift while we read them (new leads push rows
+    // down), so the same job can show up twice: count it once.
+    if (isset($state['jobs'][$contact['job_id']])) { $state['counts']['repeated_job']++; continue; }
+    $state['jobs'][$contact['job_id']] = true;
     $state['counts']['scanned']++;
 
+    // One decision per customer: the first (newest) job we see claims the
+    // customer, whether or not it ends up dialed.
+    $cid = $contact['customer_id'] !== '' ? $contact['customer_id'] : 'job:' . $contact['job_id'];
+    if (isset($state['customers'][$cid])) { $state['counts']['duplicate_customer']++; continue; }
+    $state['customers'][$cid] = true;
+
+    // Fail closed: if we're filtering on flags and Leap didn't tell us this
+    // customer's flags, don't dial them.
+    if (($exclude || $only > 0) && !$contact['flags_known']) { $state['counts']['flags_unknown']++; continue; }
     if (array_intersect($contact['flag_ids'], $exclude)) { $state['counts']['excluded_flag']++; continue; }
     if ($only > 0 && !in_array($only, $contact['flag_ids'], true)) { $state['counts']['not_test_flag']++; continue; }
     if (!$contact['phones']) { $state['counts']['no_phone']++; continue; }
 
-    $hist = $calls[$contact['job_id']] ?? null;
+    $hist = $calls[$contact['customer_id']] ?? null;
     if (is_array($hist) && $cooldown > 0 && ($now - (int)($hist['last'] ?? 0)) < $cooldown) {
       $state['counts']['called_recently']++; continue;
     }
@@ -366,19 +447,35 @@ function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now
       $state['counts']['attempts_reached']++; continue;
     }
 
-    if ($contact['customer_id'] !== '' && isset($state['customers'][$contact['customer_id']])) {
-      $state['counts']['duplicate_customer']++; continue;
-    }
-    if ($contact['customer_id'] !== '') $state['customers'][$contact['customer_id']] = true;
     $state['selected'][] = $contact;
   }
 }
 
+/**
+ * Why a launch found nobody to dial, in words, from the selection counts.
+ */
+function leapcrm_empty_reason(array $counts): string {
+  $labels = [
+    'excluded_flag'    => 'have an excluded flag (like DNC)',
+    'not_test_flag'    => "don't have the test flag",
+    'no_phone'         => 'have no phone number',
+    'called_recently'  => 'were called recently',
+    'attempts_reached' => 'reached the attempts limit',
+    'flags_unknown'    => "came back from Leap without their flags",
+  ];
+  $parts = [];
+  foreach ($labels as $k => $label) {
+    if (!empty($counts[$k])) $parts[] = $counts[$k] . ' ' . $label;
+  }
+  if (empty($counts['scanned'])) return 'That stage has no leads right now.';
+  return 'No leads to dial in that stage right now. Of ' . $counts['scanned'] . ' leads read: ' . implode(', ', $parts) . '.';
+}
+
 // -----------------------------------------------------------------------------
-// Per-user call history: job_id => ['last' => unix ts, 'n' => attempts].
+// Per-user call history: customer_id => ['last' => unix ts, 'n' => attempts].
 // Written by the call logger (PR 3), read at launch for the cooldown and the
 // attempts cap. Per PB user, not per Leap company (Jeff, 2026-12-07: "we
-// shouldn't be their CRM"). Holds job ids and timestamps only, no PII.
+// shouldn't be their CRM"). Holds Leap ids and timestamps only, no PII.
 // -----------------------------------------------------------------------------
 
 /** Whose history: the PB member when we know it, else this browser's client_id. */
@@ -397,9 +494,17 @@ function leapcrm_calls_path(string $owner): string {
   return $dir . '/' . $safe . '.json';
 }
 
-function leapcrm_calls_load(string $owner): array {
+/**
+ * Load a user's call history. Returns [] when there is none yet, and NULL when
+ * the file exists but can't be read or parsed: callers must not treat a broken
+ * history as "never called" (that would silently switch the cooldown off).
+ */
+function leapcrm_calls_load(string $owner): ?array {
   $path = leapcrm_calls_path($owner);
   if (!is_file($path)) return [];
-  $data = json_decode((string)@file_get_contents($path), true);
-  return is_array($data['jobs'] ?? null) ? $data['jobs'] : [];
+  $raw = @file_get_contents($path);
+  if ($raw === false) return null;
+  $data = json_decode($raw, true);
+  if (!is_array($data) || !is_array($data['customers'] ?? null)) return null;
+  return $data['customers'];
 }
