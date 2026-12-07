@@ -219,6 +219,18 @@ if ($dryRun) {
 }
 
 if (!$selected) {
+  // Nobody found, but we didn't read the whole stage: say so, rather than
+  // claiming the stage has no one to call.
+  if ($stoppedEarly === 'leap_error' || $stoppedEarly === 'time_budget') {
+    api_error('Leap stopped answering before we found any leads to dial. Please try again in a minute.', 'incomplete_scan', 503, [
+      'counts' => $counts, 'stopped_early' => $stoppedEarly,
+    ]);
+  }
+  if ($stoppedEarly === 'page_limit') {
+    api_error('The newest ' . ($pagesRead * 100) . ' leads in that stage were all excluded (flags, no phone, or called recently). ' . leapcrm_empty_reason($counts), 'bad_request', 400, [
+      'counts' => $counts, 'stopped_early' => $stoppedEarly,
+    ]);
+  }
   api_error(leapcrm_empty_reason($counts), 'bad_request', 400, [
     'counts' => $counts,
   ]);
