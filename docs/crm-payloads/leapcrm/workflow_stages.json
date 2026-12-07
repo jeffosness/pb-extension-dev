@@ -1,0 +1,47 @@
+{
+    "data": [
+        {
+            "id": 999999,
+            "code": "999999999",
+            "workflow_id": 99999,
+            "name": "Xxxx",
+            "locked": 9,
+            "position": 9,
+            "color": "xx-xxxx",
+            "options": [],
+            "created_at": {
+                "date": "9999-99-99 99:99:99.999999",
+                "timezone_type": 9,
+                "timezone": "XXX"
+            },
+            "updated_at": {
+                "date": "9999-99-99 99:99:99.999999",
+                "timezone_type": 9,
+                "timezone": "XXX"
+            },
+            "jobs_count": 9999
+        },
+        {
+            "id": 999999,
+            "code": "999999999",
+            "workflow_id": 99999,
+            "name": "Xxxxxxxxxxx",
+            "locked": 9,
+            "position": 9,
+            "color": "xx-xxxxxx",
+            "options": [],
+            "created_at": {
+                "date": "9999-99-99 99:99:99.999999",
+                "timezone_type": 9,
+                "timezone": "XXX"
+            },
+            "updated_at": {
+                "date": "9999-99-99 99:99:99.999999",
+                "timezone_type": 9,
+                "timezone": "XXX"
+            },
+            "jobs_count": 99
+        }
+    ],
+    "status": 999
+}
