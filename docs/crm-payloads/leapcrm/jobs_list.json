@@ -1,0 +1,197 @@
+{
+    "data": [
+        {
+            "id": 9999999,
+            "name": "",
+            "number": "9999-9999999-99",
+            "customer_id": 9999999,
+            "division_id": 9,
+            "description": "Xx Xxxx Xxxxx - X xxxx x xxxx xxxxxxxx xxxxxxx xxxx xxxxxxxx…",
+            "same_as_customer_address": 9,
+            "other_trade_type_description": null,
+            "created_by": 999999,
+            "created_at": "9999-99-99 99:99:99",
+            "created_date": "9999-99-99 99:99:99",
+            "updated_at": "9999-99-99 99:99:99",
+            "deleted_at": null,
+            "call_required": false,
+            "appointment_required": false,
+            "tax_rate": null,
+            "alt_id": "",
+            "lead_number": "999999999",
+            "duration": null,
+            "completion_date": null,
+            "contract_signed_date": null,
+            "current_stage": {
+                "name": "Xxxx",
+                "color": "xx-xxxx",
+                "code": "999999999"
+            },
+            "contact_same_as_customer": 9,
+            "insurance": 9,
+            "archived": null,
+            "hover_job_id": null,
+            "awarded_date": null,
+            "stage_last_modified": "9999-99-99 99:99:99",
+            "multi_job": 9,
+            "address": {
+                "id": 99999999,
+                "address": "9999 Xxxx Xxxx Xx",
+                "address_line_1": "",
+                "city": "Xxxxxxx",
+                "state_id": 99,
+                "state": {
+                    "id": 99,
+                    "name": "Xxxxx Xxxxxxxx",
+                    "code": "XX",
+                    "country_id": 9
+                },
+                "country_id": 9,
+                "country": null,
+                "zip": "99999",
+                "lat": 99.99999,
+                "long": -99.999999
+            },
+            "customer": {
+                "id": 9999999,
+                "company_name": "",
+                "first_name": "Xxxx",
+                "last_name": "Xxxxxxx",
+                "email": "xxxxxxxxxxxxxxxx99@xxxxx.xxx",
+                "additional_emails": [],
+                "referred_by_type": "xxxxxxxx",
+                "referred_by_id": 99999,
+                "referred_by_note": "",
+                "call_required": false,
+                "appointment_required": false,
+                "note": "",
+                "is_commercial": 9,
+                "created_at": "9999-99-99 99:99:99",
+                "updated_at": "9999-99-99 99:99:99",
+                "deleted_at": null,
+                "management_company": "",
+                "property_name": "",
+                "canvasser_type": "",
+                "canvasser": "",
+                "call_center_rep_type": "",
+                "call_center_rep": "",
+                "referred_by_customer_id": null,
+                "phones": {
+                    "data": [
+                        {
+                            "label": "xxxxx",
+                            "number": "9999999999",
+                            "ext": null
+                        }
+                    ]
+                },
+                "flags": {
+                    "data": []
+                }
+            }
+        },
+        {
+            "id": 9999999,
+            "name": "",
+            "number": "9999-9999999-99",
+            "customer_id": 9999999,
+            "division_id": 9,
+            "description": "Xxxx Xxxxx\nXxxxXxxx:Xxx Xxxxxxx - 9 +",
+            "same_as_customer_address": 9,
+            "other_trade_type_description": null,
+            "created_by": 999999,
+            "created_at": "9999-99-99 99:99:99",
+            "created_date": "9999-99-99 99:99:99",
+            "updated_at": "9999-99-99 99:99:99",
+            "deleted_at": null,
+            "call_required": false,
+            "appointment_required": false,
+            "tax_rate": null,
+            "alt_id": "",
+            "lead_number": "999999999",
+            "duration": null,
+            "completion_date": null,
+            "contract_signed_date": null,
+            "current_stage": {
+                "name": "Xxxx",
+                "color": "xx-xxxx",
+                "code": "999999999"
+            },
+            "contact_same_as_customer": 9,
+            "insurance": 9,
+            "archived": null,
+            "hover_job_id": null,
+            "awarded_date": null,
+            "stage_last_modified": "9999-99-99 99:99:99",
+            "multi_job": 9,
+            "address": {
+                "id": 99999999,
+                "address": "999 Xxxxxx Xx",
+                "address_line_1": "",
+                "city": "XXXXXX XXXX",
+                "state_id": 99,
+                "state": {
+                    "id": 99,
+                    "name": "Xxxxx Xxxxxxxx",
+                    "code": "XX",
+                    "country_id": 9
+                },
+                "country_id": 9,
+                "country": null,
+                "zip": "99999",
+                "lat": 99.999999,
+                "long": -99.99999
+            },
+            "customer": {
+                "id": 9999999,
+                "company_name": "",
+                "first_name": "Xxxxxx",
+                "last_name": "Xxxxx",
+                "email": "99xxxxxxx@xxxxx.xxx",
+                "additional_emails": [],
+                "referred_by_type": "xxxxxxxx",
+                "referred_by_id": 99999,
+                "referred_by_note": "",
+                "call_required": false,
+                "appointment_required": false,
+                "note": "",
+                "is_commercial": 9,
+                "created_at": "9999-99-99 99:99:99",
+                "updated_at": "9999-99-99 99:99:99",
+                "deleted_at": null,
+                "management_company": "",
+                "property_name": "",
+                "canvasser_type": "",
+                "canvasser": "",
+                "call_center_rep_type": "",
+                "call_center_rep": "",
+                "referred_by_customer_id": null,
+                "phones": {
+                    "data": [
+                        {
+                            "label": "xxxxx",
+                            "number": "9999999999",
+                            "ext": null
+                        }
+                    ]
+                },
+                "flags": {
+                    "data": []
+                }
+            }
+        }
+    ],
+    "meta": {
+        "pagination": {
+            "total": 9999,
+            "count": 9,
+            "per_page": 9,
+            "current_page": 9,
+            "total_pages": 9999,
+            "links": {
+                "next": "xxxxx://xxx.xxxxxxxxxxx.xxx/xxx/x9/xxxx?xxxxxx%9X9%9X=999999…"
+            }
+        }
+    },
+    "status": 999
+}

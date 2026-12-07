@@ -1,0 +1,63 @@
+{
+    "data": [
+        {
+            "id": 999999,
+            "first_name": "Xxxx",
+            "last_name": "Xxxxxx",
+            "email": "xxxxxxx@xxxxxxxxxxxx.xxx",
+            "company_id": 9999,
+            "company": "Xxxxxxxx Xxxx xxx Xxxx",
+            "admin_privilege": false,
+            "group": {
+                "id": 9,
+                "name": "xxxxx"
+            },
+            "added_date": "9999-99-99 99:99:99",
+            "profile_pic": "xxxxx://xxx.xxxxxxxxxxx.xxx/xxxxxx/xxxxxxx/xxxxxxx/xxxxx/999…",
+            "active": true,
+            "company_name": "",
+            "color": "xxxx",
+            "role": [
+                {
+                    "name": "xxxx-xxxxx"
+                }
+            ]
+        },
+        {
+            "id": 999999,
+            "first_name": "Xxxxx",
+            "last_name": "Xxxxxxx",
+            "email": "xxxxxxxx@xxxxxxxxxxxx.xxx",
+            "company_id": 9999,
+            "company": "Xxxxxxxx Xxxx xxx Xxxx",
+            "admin_privilege": false,
+            "group": {
+                "id": 9,
+                "name": "xxxxx"
+            },
+            "added_date": "9999-99-99 99:99:99",
+            "profile_pic": null,
+            "active": true,
+            "company_name": "",
+            "color": "#999999",
+            "role": [
+                {
+                    "name": "xxxx-xxxxx"
+                }
+            ]
+        }
+    ],
+    "meta": {
+        "pagination": {
+            "total": 99,
+            "count": 9,
+            "per_page": 9,
+            "current_page": 9,
+            "total_pages": 9,
+            "links": {
+                "next": "xxxxx://xxx.xxxxxxxxxxx.xxx/xxx/x9/xxxxxxx/xxxxx?xxxxx=9&xxx…"
+            }
+        }
+    },
+    "status": 999
+}

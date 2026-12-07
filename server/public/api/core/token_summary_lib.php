@@ -42,6 +42,8 @@ function token_read_whitelist(): array
             'pb_dialsession_from_list', 'pb_dialsession_from_tasks',
             'hs_call_logger', 'close_call_logger', 'apollo_call_logger',
             'forth_call_logger',
+            // Leap CRM stage launch (GH #292) reads the PAT to create the session.
+            'pb_dialsession_from_stage',
             'call_done', 'contact_displayed', 'refresh_sse_code',
             'user_settings_get', 'user_settings_save', 'track_crm_usage',
             'apollo_sequences', 'apollo_sequence_tasks',
@@ -122,11 +124,12 @@ function token_read_whitelist(): array
             'softphone_auth_code', 'softphone_call_done', 'softphone_transcript',
         ],
         // Leap CRM (L3, pasted bearer token, GH #292). save_credentials
-        // validates the key against Leap and stores it. Only the connect
-        // endpoints exist so far; add the launch endpoint and the call logger
-        // here in the PRs that create them.
+        // validates the key against Leap and stores it; leapcrm_options loads
+        // stages/flags for the settings screen; pb_dialsession_from_stage
+        // builds the session. Add the call logger here in the PR that creates it.
         'leapcrm' => [
             'state', 'save_credentials', 'oauth_disconnect',
+            'leapcrm_options', 'pb_dialsession_from_stage',
         ],
     ];
 }
