@@ -108,7 +108,7 @@ final class ProviderAddressTest extends TestCase
         // Regression guard: a refactor that drops the merge line from one
         // launch file would otherwise stay green (only addr_sent=0 would show).
         $files = glob(__DIR__ . '/../server/public/api/crm/*/pb_dialsession_*.php');
-        $this->assertCount(8, $files, 'new launch path? add the address merge + addr_sent to it');
+        $this->assertCount(9, $files, 'new launch path? add the address merge + addr_sent to it');
         foreach ($files as $f) {
             $src = file_get_contents($f);
             $this->assertStringContainsString("\$pbContact += pb_address_fields(\$c['address'] ?? null);", $src, basename(dirname($f)) . '/' . basename($f));

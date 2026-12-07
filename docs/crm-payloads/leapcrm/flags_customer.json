@@ -1,0 +1,31 @@
+{
+    "data": [
+        {
+            "id": 9,
+            "title": "Xxxxx Xxxxxxxxx",
+            "for": "xxxxxxxx",
+            "company_id": null,
+            "reserved": false
+        },
+        {
+            "id": 9,
+            "title": "Xxxxxxxxxx",
+            "for": "xxxxxxxx",
+            "company_id": null,
+            "reserved": false
+        }
+    ],
+    "meta": {
+        "pagination": {
+            "total": 99,
+            "count": 9,
+            "per_page": 9,
+            "current_page": 9,
+            "total_pages": 9,
+            "links": {
+                "next": "xxxxx://xxx.xxxxxxxxxxx.xxx/xxx/x9/xxxxx?xxxx_xxx=xxxxxxxx&x…"
+            }
+        }
+    },
+    "status": 999
+}
