@@ -408,7 +408,7 @@ function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now
   $state['counts'] += [
     'scanned' => 0, 'unreadable' => 0, 'repeated_job' => 0, 'duplicate_customer' => 0,
     'flags_unknown' => 0, 'excluded_flag' => 0, 'not_test_flag' => 0, 'no_phone' => 0,
-    'called_recently' => 0, 'attempts_reached' => 0,
+    'called_recently' => 0, 'attempts_reached' => 0, 'marked_dnc' => 0,
   ];
   $exclude  = array_map('intval', $filters['exclude_flag_ids'] ?? []);
   $only     = (int)($filters['only_flag_id'] ?? 0);
@@ -440,6 +440,8 @@ function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now
     if (!$contact['phones']) { $state['counts']['no_phone']++; continue; }
 
     $hist = $calls[$contact['customer_id']] ?? null;
+    // This user got a "Do Not Call" result for them before: never again.
+    if (is_array($hist) && !empty($hist['dnc'])) { $state['counts']['marked_dnc']++; continue; }
     if (is_array($hist) && $cooldown > 0 && ($now - (int)($hist['last'] ?? 0)) < $cooldown) {
       $state['counts']['called_recently']++; continue;
     }
@@ -462,6 +464,7 @@ function leapcrm_empty_reason(array $counts): string {
     'called_recently'  => 'were called recently',
     'attempts_reached' => 'reached the attempts limit',
     'flags_unknown'    => "came back from Leap without their flags",
+    'marked_dnc'       => 'got a Do Not Call result from you before',
   ];
   $parts = [];
   foreach ($labels as $k => $label) {
@@ -511,36 +514,62 @@ function leapcrm_calls_load(string $owner): ?array {
 
 /**
  * Record one call to a customer in this user's call history (the cooldown and
- * attempts cap read it at launch). Locked read-modify-write so two calls
- * finishing at once can't lose an attempt. Entries untouched for 180 days are
- * pruned. Returns false if the history couldn't be written (the caller logs it).
+ * attempts cap read it at launch), once per PhoneBurner call id.
+ *
+ * Returns:
+ *   'recorded'  — counted
+ *   'duplicate' — this call id was already recorded (a webhook retry or
+ *                 replay): the caller must skip ALL writes for it, so a
+ *                 repeat can't add notes/tasks or push someone over the cap
+ *   'error'     — not written. Includes a history file that exists but can't
+ *                 be read or parsed: it is left untouched (overwriting it would
+ *                 erase everyone's call times and silently switch the cooldown
+ *                 off; the next launch refuses until it's fixed).
+ *
+ * Locked read-modify-write so two calls finishing at once can't lose an
+ * attempt. Customers untouched for 180 days are pruned; the last 500 call ids
+ * are kept for de-duplication.
  */
-function leapcrm_calls_record(string $owner, string $customerId, int $now): bool {
-  if ($customerId === '' || !preg_match('/^[0-9A-Za-z_-]+$/', $customerId)) return false;
+function leapcrm_calls_record(string $owner, string $customerId, string $callId, int $now, bool $dnc = false): string {
+  if ($customerId === '' || !preg_match('/^[0-9A-Za-z_-]+$/', $customerId)) return 'error';
   $path = leapcrm_calls_path($owner);
   $lock = @fopen($path . '.lock', 'c');
   if ($lock === false || !@flock($lock, LOCK_EX)) {
     if ($lock !== false) fclose($lock);
-    return false;
+    return 'error';
   }
+  @chmod($path . '.lock', 0600);
   try {
     $customers = [];
+    $callIds   = [];
     if (is_file($path)) {
-      $data = json_decode((string)@file_get_contents($path), true);
-      // A corrupt file is replaced rather than appended to; the launch refuses
-      // while it's corrupt, so this is the self-heal.
-      if (is_array($data['customers'] ?? null)) $customers = $data['customers'];
+      $raw  = @file_get_contents($path);
+      $data = $raw === false ? null : json_decode($raw, true);
+      if (!is_array($data) || !is_array($data['customers'] ?? null)) return 'error';
+      $customers = $data['customers'];
+      $callIds   = is_array($data['call_ids'] ?? null) ? array_values(array_filter($data['call_ids'], 'is_scalar')) : [];
     }
+
+    if ($callId !== '' && in_array($callId, array_map('strval', $callIds), true)) return 'duplicate';
+
     $prev = is_array($customers[$customerId] ?? null) ? $customers[$customerId] : [];
-    $customers[$customerId] = ['last' => $now, 'n' => (int)($prev['n'] ?? 0) + 1];
+    $row  = ['last' => $now, 'n' => (int)($prev['n'] ?? 0) + 1];
+    // A "Do Not Call" result marks the customer so this user's launches skip
+    // them from now on (until flags can be written to Leap itself). Sticky.
+    if ($dnc || !empty($prev['dnc'])) $row['dnc'] = true;
+    $customers[$customerId] = $row;
 
     $cutoff = $now - 180 * 86400;
-    $customers = array_filter($customers, fn($c) => is_array($c) && (int)($c['last'] ?? 0) >= $cutoff);
+    $customers = array_filter($customers, fn($c) => is_array($c) && (!empty($c['dnc']) || (int)($c['last'] ?? 0) >= $cutoff));
+    if ($callId !== '') {
+      $callIds[] = $callId;
+      $callIds = array_slice($callIds, -500);
+    }
 
-    atomic_write_json($path, ['customers' => $customers, 'updated_at' => date('c', $now)]);
-    return true;
+    atomic_write_json($path, ['customers' => $customers, 'call_ids' => $callIds, 'updated_at' => date('c', $now)]);
+    return 'recorded';
   } catch (\Throwable $e) {
-    return false;
+    return 'error';
   } finally {
     @flock($lock, LOCK_UN);
     fclose($lock);
@@ -552,24 +581,23 @@ function leapcrm_calls_record(string $owner, string $customerId, int $now): bool
 // =============================================================================
 
 /**
- * Write the DNC (or any) flag onto the Leap customer? OFF until verified.
- * Leap's only way to add a customer flag is PUT /customers/{id}, which takes
- * the whole record as a form (incl. the customer's `note`) and may blank
- * fields we don't resend. TO ENABLE: verify on a test customer that a PUT with
- * the re-sent record + flag_ids keeps every other field and adds (not
- * replaces) flags, then return true here. (#292)
- */
-function leapcrm_flag_write_enabled(): bool {
-  return false;
-}
-
-/**
  * POST/PUT to the Leap API. $fields are sent form-encoded (Leap accepts
  * application/x-www-form-urlencoded on every write we make; list values like
  * users[] are expanded by http_build_query). Same tuple as leapcrm_api_get_json.
  * Pure: never api_error()s, safe in webhook context.
  */
-function leapcrm_api_send(string $apiKey, string $method, string $path, array $fields, int $timeout = 15): array {
+function leapcrm_api_send(string $apiKey, string $method, string $path, array $fields, int $timeout = 8): array {
+  $res = leapcrm_api_send_once($apiKey, $method, $path, $fields, $timeout);
+  if ($res[0] === 429) {
+    // Leap's 60/minute budget is shared by every rep on the key: one short
+    // retry rather than lose the note.
+    sleep(2);
+    $res = leapcrm_api_send_once($apiKey, $method, $path, $fields, $timeout);
+  }
+  return $res;
+}
+
+function leapcrm_api_send_once(string $apiKey, string $method, string $path, array $fields, int $timeout): array {
   $ch = curl_init(LEAPCRM_API_BASE . ltrim($path, '/'));
   curl_setopt_array($ch, [
     CURLOPT_RETURNTRANSFER => true,
@@ -671,6 +699,12 @@ function leapcrm_result_rules_normalize($saved, array $stages, array $flags): ar
     ];
   }
   return $rules;
+}
+
+/** True when a PB result means "do not call" (same variants PB's own stats use). */
+function leapcrm_status_is_dnc(string $status): bool {
+  $s = strtolower(trim($status));
+  return in_array($s, ['do not call', 'dnc', 'do not contact'], true);
 }
 
 /** The first rule whose status matches the PB result (case-insensitive), or null. */

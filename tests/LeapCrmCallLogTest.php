@@ -26,6 +26,7 @@ final class LeapCrmCallLogTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/../server/public/api/crm/leapcrm/leapcrm_helpers.php';
+        require_once __DIR__ . '/../server/public/api/crm/leapcrm/leapcrm_call_logger.php';
         $this->payload = json_decode((string)file_get_contents(__DIR__ . '/../docs/crm-payloads/phoneburner/call_done.json'), true);
     }
 
@@ -173,45 +174,160 @@ final class LeapCrmCallLogTest extends TestCase
     {
         $owner = 'mtest' . bin2hex(random_bytes(4));
         $this->assertSame([], leapcrm_calls_load($owner));
-        $this->assertTrue(leapcrm_calls_record($owner, '9400179', 1_000_000));
-        $this->assertTrue(leapcrm_calls_record($owner, '9400179', 1_000_500));
-        $this->assertTrue(leapcrm_calls_record($owner, '9400170', 1_000_600));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '111', 1_000_000));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '112', 1_000_500));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400170', '113', 1_000_600));
         $h = leapcrm_calls_load($owner);
         $this->assertSame(['last' => 1_000_500, 'n' => 2], $h['9400179']);
         $this->assertSame(1, $h['9400170']['n']);
-        @unlink(leapcrm_calls_path($owner));
-        @unlink(leapcrm_calls_path($owner) . '.lock');
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function the_same_call_id_is_only_counted_once(): void
+    {
+        // Review finding (PR #297): a webhook retry or replay must not add
+        // notes/tasks again or push someone over the attempts cap.
+        $owner = 'mtest' . bin2hex(random_bytes(4));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '555', 1_000_000));
+        $this->assertSame('duplicate', leapcrm_calls_record($owner, '9400179', '555', 1_000_100));
+        $this->assertSame(1, leapcrm_calls_load($owner)['9400179']['n']);
+        $this->cleanup($owner);
     }
 
     #[Test]
     public function old_entries_are_pruned_and_bad_ids_refused(): void
     {
         $owner = 'mtest' . bin2hex(random_bytes(4));
-        $this->assertTrue(leapcrm_calls_record($owner, '1', 1_000_000));
-        $this->assertTrue(leapcrm_calls_record($owner, '2', 1_000_000 + 181 * 86400));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '1', 'a', 1_000_000));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '2', 'b', 1_000_000 + 181 * 86400));
         $this->assertSame(['2'], array_map('strval', array_keys(leapcrm_calls_load($owner))));
-        $this->assertFalse(leapcrm_calls_record($owner, '../x', 1));
-        $this->assertFalse(leapcrm_calls_record($owner, '', 1));
-        @unlink(leapcrm_calls_path($owner));
-        @unlink(leapcrm_calls_path($owner) . '.lock');
+        $this->assertSame('error', leapcrm_calls_record($owner, '../x', 'c', 1));
+        $this->assertSame('error', leapcrm_calls_record($owner, '', 'd', 1));
+        $this->cleanup($owner);
     }
 
     #[Test]
-    public function a_corrupt_history_reads_as_unknown_not_empty(): void
+    public function a_corrupt_history_is_never_overwritten(): void
     {
+        // Review finding (PR #297): overwriting it would erase everyone's call
+        // times and silently switch the cooldown off.
         $owner = 'mtest' . bin2hex(random_bytes(4));
         file_put_contents(leapcrm_calls_path($owner), '{not json');
         $this->assertNull(leapcrm_calls_load($owner));
-        // Recording a call replaces the corrupt file (self-heal).
-        $this->assertTrue(leapcrm_calls_record($owner, '5', 1_000_000));
-        $this->assertSame(1, leapcrm_calls_load($owner)['5']['n']);
-        @unlink(leapcrm_calls_path($owner));
-        @unlink(leapcrm_calls_path($owner) . '.lock');
+        $this->assertSame('error', leapcrm_calls_record($owner, '5', 'x', 1_000_000));
+        $this->assertSame('{not json', file_get_contents(leapcrm_calls_path($owner)));
+        $this->cleanup($owner);
     }
 
     #[Test]
-    public function flag_writes_stay_off_until_verified(): void
+    public function the_logger_never_rewrites_a_customer_record(): void
     {
-        $this->assertFalse(leapcrm_flag_write_enabled());
+        // Flag writes need PUT /customers/{id} (whole-record); not shipped
+        // until proven on a test customer (PR #297 review).
+        $src = file_get_contents(__DIR__ . '/../server/public/api/crm/leapcrm/leapcrm_call_logger.php');
+        // Sanity: the pattern does find the writes we DO make.
+        $this->assertMatchesRegularExpression('/send\(\$apiKey,\s*\'POST\'/', $src);
+        $this->assertDoesNotMatchRegularExpression('/send\(\$apiKey,\s*\'PUT\'/', $src);
+        $this->assertDoesNotMatchRegularExpression('#\'customers/\' \.#', $src);
+    }
+
+    // ------------------------------------------------------------------------
+    // leapcrm_log_call end to end: the REAL call_done capture, Leap stubbed
+    // ------------------------------------------------------------------------
+
+    /** Run the logger once; returns [requests sent to Leap, events logged]. */
+    private function runLogger(string $status, array $rules, string $owner, array $payloadOverrides = []): array
+    {
+        $GLOBALS['__leap_test_events'] = [];
+        if (!function_exists('api_log')) {
+            // The real api_log lives in api/core/bootstrap.php (HTTP context).
+            eval('function api_log(string $e, array $f = []): void { $GLOBALS["__leap_test_events"][] = [$e, $f]; }');
+        }
+        $clientId = 'cl' . bin2hex(random_bytes(6));
+        save_leapcrm_tokens($clientId, ['api_key' => 'test-key', 'created_at' => date('c')]);
+
+        $payload = array_replace_recursive($this->payload, $payloadOverrides);
+        $state = [
+            'client_id'      => $clientId,
+            'member_user_id' => substr($owner, 1),
+            'crm_name'       => 'leapcrm',
+            'contacts_map'   => ['99999999' => ['leap_customer_id' => '9400179', 'crm_name' => 'leapcrm']],
+            'leapcrm_rules'  => $rules,
+        ];
+        $sent = [];
+        $send = function (string $key, string $method, string $path, array $fields) use (&$sent) {
+            $sent[] = [$method, $path, $fields];
+            return [200, ['data' => ['id' => 1]], '{}', ['http_code' => 200, 'raw_body' => '{}']];
+        };
+        leapcrm_log_call($state, $payload, ['duration' => 245, 'call_id' => $payload['call_id']], $status, $send);
+        clear_leapcrm_tokens($clientId);
+        return [$sent, $GLOBALS['__leap_test_events']];
+    }
+
+    #[Test]
+    public function a_real_call_done_writes_one_note_to_the_called_job(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        [$sent, $events] = $this->runLogger('No Answer', [], $owner);
+        $this->assertCount(1, $sent);
+        [$method, $path, $fields] = $sent[0];
+        $this->assertSame(['POST', 'jobs/99999999/notes'], [$method, $path]);
+        $this->assertStringStartsWith('PhoneBurner call by Xxxx Xxxxxx: No Answer', $fields['note']);
+        $this->assertSame(1, leapcrm_calls_load($owner)['9400179']['n']);
+        $summary = array_values(array_filter($events, fn($e) => $e[0] === 'leapcrm_call_log'))[0][1];
+        $this->assertTrue($summary['note']);
+        $this->assertSame('external_id', $summary['via']);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function a_rule_moves_the_stage_and_creates_a_task_on_the_reps_local_date(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = [['statuses' => ['set appointment'], 'stage_code' => '649809502', 'add_flag_id' => 0, 'create_task' => true, 'task_due_days' => 1]];
+        [$sent] = $this->runLogger('Set Appointment', $rules, $owner, ['start_time' => '2026-12-07 21:30:00']);
+        $this->assertSame(['jobs/99999999/notes', 'jobs/stage', 'tasks'], array_column($sent, 1));
+        $this->assertSame(['job_id' => '99999999', 'stage' => '649809502'], $sent[1][2]);
+        $this->assertSame('2026-12-08', $sent[2][2]['due_date']);
+        $this->assertSame(['customer_rep'], $sent[2][2]['assign_to_setting']);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function a_repeated_call_done_writes_nothing_the_second_time(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $this->runLogger('No Answer', [], $owner);
+        [$sent, $events] = $this->runLogger('No Answer', [], $owner);
+        $this->assertSame([], $sent);
+        $this->assertContains('duplicate_call', array_map(fn($e) => $e[1]['reason'] ?? null, $events));
+        $this->assertSame(1, leapcrm_calls_load($owner)['9400179']['n']);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function do_not_call_marks_the_customer_and_never_writes_the_flag(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = [['statuses' => ['do not call', 'dnc', 'do not contact'], 'stage_code' => '', 'add_flag_id' => 31976, 'create_task' => false, 'task_due_days' => 1]];
+        [$sent, $events] = $this->runLogger('Do Not Call', $rules, $owner);
+        $this->assertSame(['jobs/99999999/notes'], array_column($sent, 1), 'only the note: no customer PUT');
+        $this->assertContains('leapcrm_call_log.flag_skipped', array_column($events, 0));
+        $this->assertTrue(leapcrm_calls_load($owner)['9400179']['dnc']);
+
+        // ...and the next launch skips them, whatever the cooldown.
+        $state = [];
+        $job = ['id' => 1, 'customer' => ['id' => 9400179, 'phones' => ['data' => [['label' => 'cell', 'number' => '5551234567']]], 'flags' => ['data' => []]]];
+        leapcrm_select_jobs([$job], [], leapcrm_calls_load($owner), time() + 10 * 365 * 86400, $state);
+        $this->assertSame([], $state['selected']);
+        $this->assertSame(1, $state['counts']['marked_dnc']);
+        $this->cleanup($owner);
+    }
+
+    private function cleanup(string $owner): void
+    {
+        @unlink(leapcrm_calls_path($owner));
+        @unlink(leapcrm_calls_path($owner) . '.lock');
     }
 }

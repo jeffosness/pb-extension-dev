@@ -14,15 +14,25 @@
 //   2. add a note to the job: who called, the result, duration, call notes,
 //      recording link (connected calls only)
 //   3. the user's rule for this result, resolved at launch and stored in the
-//      session (state.leapcrm_rules): move the job's stage, create a follow-up
-//      task, and/or add a customer flag (flag writes are off until verified:
-//      leapcrm_flag_write_enabled())
+//      session (state.leapcrm_rules): move the job's stage and/or create a
+//      follow-up task
+// Each PhoneBurner call id is handled once: a repeat (webhook retry or
+// replay) is skipped entirely, so it can't add notes/tasks or count twice.
+//
+// Not written yet: customer flags (e.g. adding DNC on a "Do Not Call"
+// result). Leap's only way is PUT /customers/{id}, which re-sends the whole
+// record and may blank fields; it ships in its own PR once proven on a test
+// customer. Rules with add_flag_id are logged as leapcrm_call_log.flag_skipped.
 //
 // Transcripts are not sent to Leap (no api_transcript callback at launch).
 
 require_once __DIR__ . '/leapcrm_helpers.php';
 
-function leapcrm_log_call(array $state, array $payload, array $lastCall, string $status): void {
+/**
+ * $send is for tests only: a stand-in for leapcrm_api_send (same signature).
+ */
+function leapcrm_log_call(array $state, array $payload, array $lastCall, string $status, ?callable $send = null): void {
+  $send = $send ?? 'leapcrm_api_send';
   $clientId = (string)($state['client_id'] ?? '');
   $cidHash  = substr(hash('sha256', $clientId), 0, 12);
   $callId   = $payload['call_id'] ?? ($lastCall['call_id'] ?? null);
@@ -65,7 +75,16 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   // 1. Call history (before anything that talks to Leap)
   // ---------------------------------------------------------------------------
   $owner = leapcrm_calls_owner($state['member_user_id'] ?? null, $clientId);
-  $recorded = $customerId !== '' && leapcrm_calls_record($owner, $customerId, time());
+  try {
+    $history = leapcrm_calls_record($owner, $customerId, (string)($callId ?? ''), time(), leapcrm_status_is_dnc($status));
+  } catch (\Throwable $e) {
+    $history = 'error';   // never lose the note over a history problem
+  }
+  if ($history === 'duplicate') {
+    api_log('leapcrm_call_log.skip', ['client_id_hash' => $cidHash, 'reason' => 'duplicate_call', 'call_id' => $callId]);
+    return;
+  }
+  $recorded = $history === 'recorded';
   if (!$recorded) {
     api_log('leapcrm_call_log.history_error', [
       'client_id_hash' => $cidHash,
@@ -102,7 +121,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   // ---------------------------------------------------------------------------
   $duration = (int)($lastCall['duration'] ?? ($payload['duration'] ?? 0));
   $note = leapcrm_call_note($payload, $status, $duration);
-  [$nCode, $nJson, , $nInfo] = leapcrm_api_send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $note]);
+  [$nCode, $nJson, , $nInfo] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $note]);
   $noteOk = $ok($nCode);
   if (!$noteOk) $logFail('note', $nInfo, $nJson);
 
@@ -114,7 +133,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   $done  = [];
 
   if ($rule !== null && ($rule['stage_code'] ?? '') !== '') {
-    [$sCode, $sJson, , $sInfo] = leapcrm_api_send($apiKey, 'POST', 'jobs/stage', [
+    [$sCode, $sJson, , $sInfo] = $send($apiKey, 'POST', 'jobs/stage', [
       'job_id' => $jobId,
       'stage'  => $rule['stage_code'],
     ]);
@@ -122,8 +141,12 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   }
 
   if ($rule !== null && !empty($rule['create_task'])) {
-    $due = gmdate('Y-m-d', time() + 86400 * (int)($rule['task_due_days'] ?? 1));
-    [$tCode, $tJson, , $tInfo] = leapcrm_api_send($apiKey, 'POST', 'tasks', [
+    // Due date counted from the rep's own local date (PB's start_time is the
+    // rep's local time), not UTC, so an evening call isn't due a day late.
+    $base = DateTime::createFromFormat('Y-m-d H:i:s', (string)($payload['start_time'] ?? ''));
+    $baseTs = $base ? $base->getTimestamp() : time();
+    $due = date('Y-m-d', $baseTs + 86400 * (int)($rule['task_due_days'] ?? 1));
+    [$tCode, $tJson, , $tInfo] = $send($apiKey, 'POST', 'tasks', [
       'title'             => mb_substr('Follow up: ' . ($status !== '' ? $status : 'call'), 0, 100),
       'notes'             => $note,
       'job_id'            => $jobId,
@@ -136,13 +159,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   }
 
   if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) {
-    if (leapcrm_flag_write_enabled() && $customerId !== '') {
-      // Enabled only after the customer-update write is verified (see the gate).
-      $flagOk = leapcrm_add_customer_flag($apiKey, $customerId, (int)$rule['add_flag_id'], $logFail);
-      if ($flagOk) $done[] = 'flag';
-    } else {
-      api_log('leapcrm_call_log.flag_skipped', ['client_id_hash' => $cidHash, 'call_id' => $callId, 'reason' => 'flag_write_disabled']);
-    }
+    api_log('leapcrm_call_log.flag_skipped', ['client_id_hash' => $cidHash, 'call_id' => $callId, 'reason' => 'not_supported_yet']);
   }
 
   api_log('leapcrm_call_log', [
@@ -154,45 +171,4 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     'rule'           => $rule !== null,
     'done'           => $done,
   ]);
-}
-
-/**
- * Add one flag to a Leap customer: read the record, then PUT it back with the
- * flag merged in (PUT requires first_name + phones, so the record is re-sent).
- * Only reachable when leapcrm_flag_write_enabled() is true.
- */
-function leapcrm_add_customer_flag(string $apiKey, string $customerId, int $flagId, callable $logFail): bool {
-  [$gCode, $gJson, , $gInfo] = leapcrm_api_get_json($apiKey, 'customers/' . rawurlencode($customerId) . '?includes[]=phones&includes[]=flags');
-  $c = is_array($gJson['data'] ?? null) ? $gJson['data'] : null;
-  if ($gCode !== 200 || $c === null) { $logFail('flag_read', $gInfo, $gJson); return false; }
-
-  $flagIds = [];
-  foreach (is_array($c['flags']['data'] ?? null) ? $c['flags']['data'] : [] as $f) {
-    if (!empty($f['id'])) $flagIds[] = (int)$f['id'];
-  }
-  if (in_array($flagId, $flagIds, true)) return true;
-  $flagIds[] = $flagId;
-
-  $fields = [
-    'first_name'    => (string)($c['first_name'] ?? ''),
-    'last_name'     => (string)($c['last_name'] ?? ''),
-    'email'         => (string)($c['email'] ?? ''),
-    'company_name'  => (string)($c['company_name'] ?? ''),
-    'is_commercial' => (int)($c['is_commercial'] ?? 0),
-    'note'          => (string)($c['note'] ?? ''),
-    'flag_ids'      => $flagIds,
-    'phones'        => [],
-  ];
-  foreach (is_array($c['phones']['data'] ?? null) ? $c['phones']['data'] : [] as $p) {
-    $fields['phones'][] = ['label' => (string)($p['label'] ?? 'phone'), 'number' => (string)($p['number'] ?? '')];
-  }
-  if (!empty($c['referred_by_type'])) {
-    $fields['referred_by_type'] = (string)$c['referred_by_type'];
-    $fields['referred_by_id']   = (string)($c['referred_by_id'] ?? '');
-    $fields['referred_by_note'] = (string)($c['referred_by_note'] ?? '');
-  }
-
-  [$pCode, $pJson, , $pInfo] = leapcrm_api_send($apiKey, 'PUT', 'customers/' . rawurlencode($customerId), $fields);
-  if ($pCode < 200 || $pCode >= 300) { $logFail('flag', $pInfo, $pJson); return false; }
-  return true;
 }

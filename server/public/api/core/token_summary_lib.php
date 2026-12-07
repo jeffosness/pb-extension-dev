@@ -126,8 +126,9 @@ function token_read_whitelist(): array
         // Leap CRM (L3, pasted bearer token, GH #292). save_credentials
         // validates the key against Leap and stores it; leapcrm_options loads
         // stages/flags for the settings screen; pb_dialsession_from_stage
-        // builds the session; call_done → leapcrm_call_logger writes the
-        // call back (and reads the PAT only for the tier-3 contact lookup).
+        // builds the session. leapcrm_call_logger runs inside call_done (so
+        // its reads are audited as 'call_done'; the logger name is listed for
+        // parity with forth/close and in case it's ever invoked directly).
         'leapcrm' => [
             'state', 'save_credentials', 'oauth_disconnect',
             'leapcrm_options', 'pb_dialsession_from_stage',
