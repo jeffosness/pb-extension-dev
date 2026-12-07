@@ -265,7 +265,7 @@ foreach ($selected as $c) {
     $pbContact['additional_phone'] = array_slice($c['phones'], 1);
   }
   // Address: only the fields Leap returned — see pb_address_fields() in utils.php.
-  $pbContact += pb_address_fields($c['address']);
+  $pbContact += pb_address_fields($c['address'] ?? null);
 
   $pbContacts[] = $pbContact;
 
