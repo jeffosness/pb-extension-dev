@@ -74,12 +74,18 @@ function get_client_id_or_fail($from = null)
         $client_id = $_SERVER['HTTP_X_CLIENT_ID'];
     }
 
-    if (!$client_id) {
+    if (!$client_id || !is_scalar($client_id)) {
         json_response(['ok' => false, 'error' => 'Missing client_id'], 400);
     }
 
-    // Keep it filesystem-safe
-    return preg_replace('/[^a-zA-Z0-9_-]/', '', $client_id);
+    // Keep it filesystem-safe. A value made only of other characters would
+    // sanitize to '' and send every such caller to the same token/session
+    // file name, so reject it instead.
+    $client_id = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$client_id);
+    if ($client_id === '') {
+        json_response(['ok' => false, 'error' => 'Missing client_id'], 400);
+    }
+    return $client_id;
 }
 
 // -------------------------

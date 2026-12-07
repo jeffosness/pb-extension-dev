@@ -13,6 +13,10 @@ require_once __DIR__ . '/../../../utils.php';
 $data      = json_input();
 $client_id = get_client_id_or_fail($data);
 rate_limit_or_fail($client_id, 30);
+// client_id is caller-chosen, so also limit per IP: otherwise rotating
+// client_ids turns this endpoint into an unlimited key-checking oracle against
+// the provider, sent from our server (same rule as agencyzoom/save_credentials.php).
+rate_limit_or_fail('ip:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'), 20);
 
 $apiKey = trim((string)($data['api_key'] ?? ''));
 if ($apiKey === '') {
