@@ -50,5 +50,15 @@ jobs:
             echo "::error::chrome-extension/changelog.js has no \"$VERSION\" entry in PB_CHANGELOG."
             FAIL=1
           fi
-          [ "$FAIL" -eq 0 ] && echo "Release notes present for v$VERSION (store listing + in-extension changelog)."
+          # Chrome rejects keyword-stuffed short descriptions ("Yellow Argon",
+          # v0.9.0 on 2026-12-05: a list of six CRM names). One plain sentence;
+          # name CRMs in the full description instead.
+          DESC=$(python3 -c "import json;print(json.load(open('chrome-extension/manifest.json'))['description'])")
+          COMMAS=$(tr -cd ',' <<<"$DESC" | wc -c)
+          if [ "$COMMAS" -ge 3 ]; then
+            echo "::error::manifest.json description looks like a keyword list ($COMMAS commas): \"$DESC\""
+            echo "Chrome rejects excessive keywords. Write one plain sentence about what the extension does; list CRMs in STORE_LISTING.md instead."
+            FAIL=1
+          fi
+          [ "$FAIL" -eq 0 ] && echo "Release notes present for v$VERSION (store listing + in-extension changelog); short description OK."
           exit $FAIL

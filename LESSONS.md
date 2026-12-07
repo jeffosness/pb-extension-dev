@@ -370,6 +370,14 @@ Broader lesson — **when a class of failure repeats, the fix isn't "another LES
 
 **Process change:** `health.php` now checks every PHP extension the code calls (mbstring, curl, json, openssl). SERVER_SETUP.md warns that extensions must be reinstalled after a PHP version upgrade and says to verify via health.php. Diagnostics and catch blocks log *why* they failed; never a bare `catch {}`.
 
+## 2026-12-05 — Chrome rejected v0.9.0 for keyword stuffing in the short description
+
+**What happened:** The v0.9.0 launch PR (#289) added "AgencyZoom" to the manifest short description, making it `Launch PhoneBurner dial sessions from CRM lists and tasks. HubSpot, Close, Apollo, Forth, AgencyZoom, Salesforce & more supported.` The Chrome Web Store rejected the draft for "excessive keywords in the item's description" (violation "Yellow Argon", Spam and Placement). The previous five-name list had passed earlier reviews, so a list of brand names is a review risk however long it is. Fixed by replacing it with one plain sentence (`Start PhoneBurner dial sessions from your CRM lists and tasks, click to call any number, and log calls to supported CRMs.`) and resubmitting.
+
+**Why we didn't catch it:** The launch checklist only checked the 132-character limit, and "add the new CRM to the description" looked like routine upkeep. Nothing encoded the store's rule against keyword lists.
+
+**Process change:** STORE_LISTING.md says the short description is one plain sentence, never a list of CRM/brand names. `release-notes-check.yml` fails a PR whose `manifest.json` description has 3+ commas. CRM names belong in the full description's per-CRM sections.
+
 ## Template for new entries
 
 ```markdown

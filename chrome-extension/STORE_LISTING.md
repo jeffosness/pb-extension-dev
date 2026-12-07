@@ -7,7 +7,7 @@
 >
 > **Every version bump updates the Full Description below** (at minimum its "What's New" block), and it is pasted into both stores from here, so this file always matches what's live. Also update it whenever either store changes its compliance form.
 >
-> **Short description** lives in `manifest.json` → `description` field (max 132 chars). The full marketing description below is identical for both stores.
+> **Short description** lives in `manifest.json` → `description` field (max 132 chars). **Write it as one plain sentence about what the extension does; never a list of CRM or brand names.** Chrome rejected v0.9.0 on 2026-12-05 for "excessive keywords" (violation "Yellow Argon") over `HubSpot, Close, Apollo, Forth, AgencyZoom, Salesforce & more supported.` Name CRMs in the full description's per-CRM sections instead. CI (`release-notes-check.yml`) rejects a short description with 3+ commas. The full marketing description below is identical for both stores.
 
 ---
 
