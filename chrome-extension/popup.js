@@ -685,6 +685,7 @@ let HS_STATE = { connected: false, portalId: null, hasTaskScope: false };
 let CLOSE_STATE = { connected: false };
 let APOLLO_STATE = { connected: false };
 let FORTH_STATE = { connected: false };
+let LEAPCRM_STATE = { connected: false, options: null, optionsError: null, previewed: false, dialFilled: false };
 let AGENCYZOOM_STATE = { connected: false, needsReconnect: false };
 
 // Resolved once at popup init (getEnvOverride) so the gates below are sync.
@@ -697,6 +698,19 @@ let POPUP_ENV = DEFAULT_ENV;
 // feature without a full revert. Pair: agencyzoomL3Enabled() in background.js.
 function agencyzoomL3Enabled() {
   return true;
+}
+
+// Leap CRM (L3, GH #292) feature gate. DEV ONLY during the pilot. TO LAUNCH:
+// change to `return true` together with leapcrmEnabled() in background.js and
+// removing devOnly from the leapcrm entry in crm_config.js.
+function leapcrmEnabled() {
+  return POPUP_ENV === "dev";
+}
+
+// True only on a Leap page in dev (background.js resolves jobprogress.com to
+// "leapcrm" only while leapcrmEnabled() is on).
+function isLeapcrmL3(ctx) {
+  return !!(leapcrmEnabled() && ctx && ctx.crmId === "leapcrm" && ctx.level === 3);
 }
 
 function isAgencyZoomPage(ctx) {
@@ -887,6 +901,18 @@ function applyContextVisibility(ctx, pbConnected) {
   }
   if (forthCanDial) {
     refreshForthDialUi(forthIsRecord);
+  }
+
+  // Leap CRM (GH #292). Connect card until connected; then the dial card on
+  // any Leap page (launch is from a stage, not a page selection) and the
+  // settings card. Only ever true in dev (leapcrmEnabled).
+  const isLeap = isLeapcrmL3(ctx);
+  setVisible($("leapcrm-connect-card"), isLeap && !LEAPCRM_STATE.connected);
+  setVisible($("leapcrm-dial-card"), isLeap && LEAPCRM_STATE.connected);
+  setVisible($("leapcrm-settings-card"), isLeap && LEAPCRM_STATE.connected);
+  if (isLeap && LEAPCRM_STATE.connected) {
+    refreshLeapcrmDialUi();
+    renderLeapcrmSettings();
   }
 
   // AgencyZoom (GH #277). Launching stays on the Scan & Launch card above; these
@@ -2070,6 +2096,416 @@ async function launchForthDialSession() {
 }
 
 // ---------------------------
+// Leap CRM (L3, GH #292)
+// ---------------------------
+
+async function checkLeapcrmConnectionState() {
+  try {
+    const state = await hsPost("crm/leapcrm/state.php");
+    LEAPCRM_STATE.connected = !!state?.leapcrm_ready;
+  } catch (e) {
+    LEAPCRM_STATE.connected = false;
+  }
+  return LEAPCRM_STATE.connected;
+}
+
+// Save the pasted API key. The server checks it against Leap before saving.
+async function saveLeapcrmKey() {
+  const keyEl = $("leapcrm-api-key");
+  const status = $("leapcrm-connect-status");
+  const btn = $("leapcrm-save-key");
+  const key = (keyEl?.value || "").trim();
+
+  if (!key) {
+    if (status) status.textContent = "Paste your Leap API key first.";
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (status) {
+    status.textContent = "Checking your key with Leap…";
+    status.classList.add("loading");
+  }
+
+  const resp = await hsPost("crm/leapcrm/save_credentials.php", { leapcrm_api_key: key });
+
+  if (status) status.classList.remove("loading");
+
+  if (!resp || resp.ok !== true) {
+    const errorMsg = getErrorMessage(resp, "Could not connect Leap. Check the API key.");
+    if (status) status.textContent = errorMsg;
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+
+  if (keyEl) keyEl.value = "";
+  LEAPCRM_STATE.connected = true;
+  LEAPCRM_STATE.options = null;
+  if (status) status.textContent = "Connected ✔";
+  if (btn) btn.disabled = false;
+
+  // Standing host permission for app.jobprogress.com now (valid gesture), so
+  // follow-me works from the first session.
+  try { await requestOptionalPermissionForActiveSiteBestEffort(); } catch (e) { /* best effort */ }
+
+  activateTab("dial");
+  applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
+}
+
+async function disconnectLeapcrm() {
+  const confirmed = await showConfirm("Disconnect Leap CRM?");
+  if (!confirmed) return;
+
+  const btn = $("leapcrm-disconnect");
+  const status = $("leapcrm-settings-status");
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = "Disconnecting…";
+
+  const resp = await hsPost("crm/leapcrm/oauth_disconnect.php");
+
+  if (!resp || resp.ok !== true) {
+    const errorMsg = getErrorMessage(resp, "Failed to disconnect Leap.");
+    if (status) status.textContent = "Failed to disconnect.";
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+
+  LEAPCRM_STATE.connected = false;
+  LEAPCRM_STATE.options = null;
+  if (btn) btn.disabled = false;
+  applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
+  activateTab("dial");
+}
+
+// Stages, flags, users and this user's saved settings (with defaults), from
+// the server. Cached for the life of the popup.
+async function loadLeapcrmOptions(force = false) {
+  if (LEAPCRM_STATE.options && !force) return LEAPCRM_STATE.options;
+  const resp = await hsPost("crm/leapcrm/leapcrm_options.php");
+  if (!resp || resp.ok !== true) {
+    LEAPCRM_STATE.optionsError = getErrorMessage(resp, "Could not load your Leap settings.");
+    return null;
+  }
+  LEAPCRM_STATE.optionsError = null;
+  LEAPCRM_STATE.options = {
+    stages: Array.isArray(resp.stages) ? resp.stages : [],
+    flags: Array.isArray(resp.flags) ? resp.flags : [],
+    users: Array.isArray(resp.users) ? resp.users : [],
+    prefs: resp.prefs || {},
+  };
+  return LEAPCRM_STATE.options;
+}
+
+function leapcrmFillSelect(sel, items, selectedValue, firstOption) {
+  if (!sel) return;
+  sel.textContent = "";
+  if (firstOption) {
+    const o = document.createElement("option");
+    o.value = firstOption.value;
+    o.textContent = firstOption.label;
+    sel.appendChild(o);
+  }
+  for (const it of items) {
+    const o = document.createElement("option");
+    o.value = String(it.value);
+    o.textContent = it.label;
+    sel.appendChild(o);
+  }
+  if (selectedValue !== undefined && selectedValue !== null) sel.value = String(selectedValue);
+}
+
+async function refreshLeapcrmDialUi() {
+  const btn = $("leapcrm-dial-action");
+  const status = $("leapcrm-dial-status");
+  const preview = $("leapcrm-preview");
+
+  if (!PB_CONNECTED) {
+    if (btn) { btn.textContent = "Launch Dial Session"; btn.disabled = true; }
+    if (status) status.textContent = "Save your PhoneBurner PAT first.";
+    return;
+  }
+
+  if (btn) { btn.textContent = "Loading…"; btn.disabled = true; }
+  const opts = await loadLeapcrmOptions();
+  if (!opts) {
+    if (status) status.textContent = LEAPCRM_STATE.optionsError || "Could not load your Leap stages.";
+    if (btn) { btn.textContent = "Launch Dial Session"; btn.disabled = true; }
+    return;
+  }
+
+  const prefs = opts.prefs || {};
+  if (LEAPCRM_STATE.dialFilled) {
+    if (btn) { btn.textContent = "Launch Dial Session"; btn.disabled = false; }
+    return;
+  }
+  LEAPCRM_STATE.dialFilled = true;
+  leapcrmFillSelect(
+    $("leapcrm-stage-select"),
+    opts.stages.map((s) => ({ value: s.code, label: s.jobs_count != null ? `${s.name} (${s.jobs_count})` : s.name })),
+    (prefs.stage_codes || [])[0] || ""
+  );
+  leapcrmFillSelect(
+    $("leapcrm-only-flag"),
+    opts.flags.map((f) => ({ value: f.id, label: f.title })),
+    "",
+    { value: "", label: "Any lead" }
+  );
+
+  const missing = (prefs.missing_flag_ids || []).length || (prefs.missing_stage_codes || []).length;
+  if (status) {
+    status.textContent = missing
+      ? "A stage or flag in your Leap settings no longer exists. Review Settings before dialing."
+      : "";
+  }
+  if (btn) { btn.textContent = "Launch Dial Session"; btn.disabled = false; }
+  // One automatic preview per popup open: visibility is re-applied several
+  // times while the popup loads, and previews are rate-limited server-side.
+  if (!LEAPCRM_STATE.previewed) {
+    LEAPCRM_STATE.previewed = true;
+    if (preview) preview.textContent = "";
+    previewLeapcrm();
+  }
+}
+
+function leapcrmLaunchSelection() {
+  const stage = $("leapcrm-stage-select")?.value || "";
+  const onlyFlag = Number($("leapcrm-only-flag")?.value || 0) || 0;
+  return { stage_codes: stage ? [stage] : [], only_flag_id: onlyFlag };
+}
+
+// Dry run: how many leads a launch would dial right now, and why others are skipped.
+let LEAPCRM_PREVIEW_SEQ = 0;
+async function previewLeapcrm() {
+  const preview = $("leapcrm-preview");
+  if (!preview) return;
+  const seq = ++LEAPCRM_PREVIEW_SEQ;
+  const sel = leapcrmLaunchSelection();
+  if (!sel.stage_codes.length) { preview.textContent = ""; return; }
+
+  preview.textContent = "Counting leads…";
+  const resp = await hsPost("crm/leapcrm/pb_dialsession_from_stage.php", { ...sel, dry_run: true });
+  if (seq !== LEAPCRM_PREVIEW_SEQ) return; // a newer preview started
+
+  if (!resp || resp.ok !== true) {
+    preview.textContent = getErrorMessage(resp, "Couldn't count leads right now.");
+    return;
+  }
+  const c = resp.counts || {};
+  const parts = [];
+  const add = (n, label) => { if (n) parts.push(`${n} ${label}`); };
+  add(c.excluded_flag, "excluded by flag");
+  add(c.marked_dnc, "marked Do Not Call");
+  add(c.called_recently, "called recently");
+  add(c.attempts_reached, "at the call limit");
+  add(c.no_phone, "without a phone");
+  add(c.not_test_flag, "without the chosen flag");
+  add(c.duplicate_customer, "duplicate customers");
+  add(c.flags_unknown, "missing flag info");
+  let text = `${resp.selected || 0} leads ready to dial (newest first, up to 500).`;
+  if (parts.length) text += ` Skipping: ${parts.join(", ")}.`;
+  if (resp.stopped_early === "leap_error" || resp.stopped_early === "time_budget") text += " Leap was slow, so this may be a partial count.";
+  preview.textContent = text;
+}
+
+async function launchLeapcrmDialSession() {
+  const btn = $("leapcrm-dial-action");
+  const status = $("leapcrm-dial-status");
+  const sel = leapcrmLaunchSelection();
+  if (!sel.stage_codes.length) {
+    if (status) status.textContent = "Pick a stage first.";
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = "Requesting page access…";
+  try {
+    const permResult = await requestOptionalPermissionForActiveSiteBestEffort();
+    if (permResult && permResult.timeout) console.warn("Leap permission request timed out, continuing");
+  } catch (e) { /* best effort */ }
+
+  if (status) {
+    status.textContent = "Building dial session from your newest Leap leads…";
+    status.classList.add("loading");
+  }
+
+  const resp = await sendToBackground({ type: "LEAPCRM_LAUNCH_FROM_STAGE", ...sel });
+
+  if (status) status.classList.remove("loading");
+
+  if (!resp || !resp.ok) {
+    const errorMsg = getErrorMessage(resp, "Failed to launch dial session.");
+    if (status) status.textContent = errorMsg;
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+
+  if (status) status.textContent = "Dial session launched!";
+  window.close();
+}
+
+// ----- Settings -----
+
+function leapcrmRuleRow(rule, stages) {
+  const row = document.createElement("div");
+  row.className = "leapcrm-rule mt-6";
+  row.style.cssText = "border:1px solid #e5e7eb;border-radius:6px;padding:6px;";
+
+  const status = document.createElement("input");
+  status.type = "text";
+  status.className = "leapcrm-rule-status";
+  status.placeholder = "PhoneBurner result, e.g. Set Appointment";
+  status.value = rule.status || "";
+
+  const stageSel = document.createElement("select");
+  stageSel.className = "leapcrm-rule-stage mt-4";
+  leapcrmFillSelect(stageSel, stages.map((s) => ({ value: s.code, label: `Move to ${s.name}` })), rule.stage_code || "", { value: "", label: "Don't change the stage" });
+
+  const taskWrap = document.createElement("label");
+  taskWrap.className = "mt-4";
+  taskWrap.style.cssText = "display:flex;align-items:center;gap:6px;font-weight:normal;";
+  const task = document.createElement("input");
+  task.type = "checkbox";
+  task.className = "leapcrm-rule-task";
+  task.checked = !!rule.create_task;
+  task.style.width = "auto";
+  const days = document.createElement("input");
+  days.type = "number";
+  days.min = "0";
+  days.className = "leapcrm-rule-days";
+  days.value = String(rule.task_due_days ?? 1);
+  days.style.width = "56px";
+  taskWrap.append(task, "Create a follow-up task due in", days, "days");
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove";
+  remove.className = "mt-4";
+  remove.addEventListener("click", () => row.remove());
+
+  row.append(status, stageSel, taskWrap, remove);
+  return row;
+}
+
+async function renderLeapcrmSettings(force = false) {
+  // Render once per popup open (visibility is re-applied several times while
+  // loading); re-rendering would wipe edits the user hasn't saved yet.
+  if (LEAPCRM_STATE.settingsRendered && !force) return;
+  LEAPCRM_STATE.settingsRendered = true;
+  const statusEl = $("leapcrm-settings-status");
+  const opts = await loadLeapcrmOptions();
+  if (!opts) {
+    if (statusEl) statusEl.textContent = LEAPCRM_STATE.optionsError || "Could not load your Leap settings.";
+    return;
+  }
+  const p = opts.prefs || {};
+  if (statusEl) statusEl.textContent = "Connected ✔";
+
+  // Excluded flags (checkboxes)
+  const flagBox = $("leapcrm-exclude-flags");
+  if (flagBox) {
+    flagBox.textContent = "";
+    const excluded = new Set((p.exclude_flag_ids || []).map(Number));
+    for (const f of opts.flags) {
+      const lab = document.createElement("label");
+      lab.style.cssText = "display:flex;align-items:center;gap:6px;font-weight:normal;";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = String(f.id);
+      cb.className = "leapcrm-exclude-flag";
+      cb.checked = excluded.has(Number(f.id));
+      cb.style.width = "auto";
+      lab.append(cb, f.title);
+      flagBox.appendChild(lab);
+    }
+    if ((p.missing_flag_ids || []).length) {
+      const warn = document.createElement("div");
+      warn.className = "status";
+      warn.textContent = "A flag you excluded no longer exists in Leap. Saving here will remove it.";
+      flagBox.appendChild(warn);
+    }
+  }
+
+  const cv = $("leapcrm-cooldown-value");
+  if (cv) cv.value = String(p.cooldown_value ?? 0);
+  const cu = $("leapcrm-cooldown-unit");
+  if (cu) cu.value = p.cooldown_unit || "hours";
+  const ma = $("leapcrm-max-attempts");
+  if (ma) ma.value = String(p.max_attempts ?? 0);
+
+  leapcrmFillSelect(
+    $("leapcrm-task-user"),
+    opts.users.map((u) => ({ value: u.id, label: u.name || `User ${u.id}` })),
+    p.task_user_id || 0,
+    { value: "0", label: "The customer's rep (if they have one)" }
+  );
+
+  // Result rules. Statuses are stored lower-case; show them as saved.
+  const rulesBox = $("leapcrm-rules");
+  if (rulesBox) {
+    rulesBox.textContent = "";
+    for (const r of p.result_rules || []) {
+      rulesBox.appendChild(leapcrmRuleRow({
+        status: (r.statuses || [])[0] || "",
+        stage_code: r.stage_code || "",
+        create_task: !!r.create_task,
+        task_due_days: r.task_due_days ?? 1,
+      }, opts.stages));
+    }
+  }
+}
+
+function leapcrmAddRule() {
+  const opts = LEAPCRM_STATE.options;
+  $("leapcrm-rules")?.appendChild(leapcrmRuleRow({}, opts ? opts.stages : []));
+}
+
+async function saveLeapcrmSettings() {
+  const btn = $("leapcrm-save-settings");
+  const status = $("leapcrm-settings-save-status");
+
+  const exclude = Array.from(document.querySelectorAll(".leapcrm-exclude-flag"))
+    .filter((cb) => cb.checked).map((cb) => Number(cb.value));
+  const rules = Array.from(document.querySelectorAll("#leapcrm-rules .leapcrm-rule"))
+    .map((row) => ({
+      status: (row.querySelector(".leapcrm-rule-status")?.value || "").trim(),
+      stage_code: row.querySelector(".leapcrm-rule-stage")?.value || "",
+      create_task: !!row.querySelector(".leapcrm-rule-task")?.checked,
+      task_due_days: Number(row.querySelector(".leapcrm-rule-days")?.value || 1),
+    }))
+    .filter((r) => r.status !== "");
+
+  const preferences = {
+    exclude_flag_ids: exclude,
+    cooldown_value: Math.max(0, Number($("leapcrm-cooldown-value")?.value || 0)),
+    cooldown_unit: $("leapcrm-cooldown-unit")?.value || "hours",
+    max_attempts: Math.max(0, Number($("leapcrm-max-attempts")?.value || 0)),
+    task_user_id: Number($("leapcrm-task-user")?.value || 0),
+    result_rules: rules,
+  };
+
+  if (btn) btn.disabled = true;
+  if (status) { status.textContent = "Saving…"; status.classList.add("loading"); }
+
+  const resp = await sendToBackground({ type: "SAVE_CRM_PREFERENCES", provider: "leapcrm", preferences });
+
+  if (status) status.classList.remove("loading");
+  if (btn) btn.disabled = false;
+
+  if (!resp || !resp.ok) {
+    const errorMsg = getErrorMessage(resp, "Could not save your Leap settings.");
+    if (status) status.textContent = errorMsg;
+    await showAlert(errorMsg);
+    return;
+  }
+  if (status) status.textContent = "Saved ✔";
+  LEAPCRM_STATE.options = null;
+  await renderLeapcrmSettings(true);
+}
+
+// ---------------------------
 // Apollo CRM connection
 // ---------------------------
 
@@ -2627,6 +3063,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("forth-save-credentials")?.addEventListener("click", saveForthCredentials);
   $("forth-disconnect")?.addEventListener("click", disconnectForth);
 
+  // Leap CRM (GH #292)
+  $("leapcrm-save-key")?.addEventListener("click", saveLeapcrmKey);
+  $("leapcrm-dial-action")?.addEventListener("click", launchLeapcrmDialSession);
+  $("leapcrm-stage-select")?.addEventListener("change", previewLeapcrm);
+  $("leapcrm-only-flag")?.addEventListener("change", previewLeapcrm);
+  $("leapcrm-add-rule")?.addEventListener("click", leapcrmAddRule);
+  $("leapcrm-save-settings")?.addEventListener("click", saveLeapcrmSettings);
+  $("leapcrm-disconnect")?.addEventListener("click", disconnectLeapcrm);
+
   // AgencyZoom call logging (GH #277)
   $("agencyzoom-save-credentials")?.addEventListener("click", saveAgencyZoomCredentials);
   $("agencyzoom-disconnect")?.addEventListener("click", disconnectAgencyZoom);
@@ -2684,6 +3129,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   POPUP_ENV = await getEnvOverride();
   if (agencyzoomL3Enabled()) {
     await checkAgencyZoomConnectionState();
+  }
+  // Leap: only on a Leap page in dev, so prod customers never make this request.
+  if (isLeapcrmL3(ACTIVE_CTX)) {
+    await checkLeapcrmConnectionState();
   }
 
   // 4. Apply context-aware visibility

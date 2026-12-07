@@ -1154,6 +1154,20 @@ function extractJobDivaInfoFromUrl(urlString) {
   }
 }
 
+// The crm_config.js entry for a hash-routed CRM on this host, or null.
+function hashRoutingCrmFor(hostname) {
+  var host = String(hostname || "").toLowerCase();
+  for (var i = 0; i < CRM_REGISTRY.length; i++) {
+    var crm = CRM_REGISTRY[i];
+    if (!crm.hashRouting) continue;
+    var matches = Array.isArray(crm.hostMatch) ? crm.hostMatch : [crm.hostMatch];
+    for (var j = 0; j < matches.length; j++) {
+      if (matches[j] && host.indexOf(matches[j]) !== -1) return crm;
+    }
+  }
+  return null;
+}
+
 function isSameCrmRecord(currentUrl, targetUrl) {
   if (!targetUrl) return false;
 
@@ -1173,8 +1187,19 @@ function isSameCrmRecord(currentUrl, targetUrl) {
       return cur.pathname === tgt.pathname;
     }
 
-    // Apollo uses hash-based routing (#/contacts/id) — compare hashes
-    if (cur.hash && tgt.hash && cur.hostname.includes('apollo.io') && cur.pathname === '/' && tgt.pathname === '/') {
+    // Hash-routed CRMs (crm_config.js hashRouting: Apollo, Leap) keep the
+    // record in the hash. With a hashRecordPattern (Leap), only the record id
+    // matters, so moving between a record's tabs isn't "a different record";
+    // otherwise (Apollo) compare the whole hash.
+    const hashCrm = cur.hash && tgt.hash && cur.origin === tgt.origin ? hashRoutingCrmFor(curHost) : null;
+    if (hashCrm && cur.pathname === tgt.pathname) {
+      if (hashCrm.hashRecordPattern) {
+        const re = new RegExp(hashCrm.hashRecordPattern);
+        const curM = cur.hash.match(re);
+        const tgtM = tgt.hash.match(re);
+        if (curM && tgtM) return curM[1] === tgtM[1];
+        return false;
+      }
       return cur.hash === tgt.hash;
     }
 
@@ -1808,9 +1833,10 @@ function handleSessionUpdate(state) {
   if (window.top === window && recordUrl && followNavShouldHandle(current, recordUrl)) {
     try {
       if (!isSameCrmRecord(window.location.href, recordUrl)) {
-        // For hash-based SPAs (e.g. Apollo), update the hash to trigger SPA router
+        // For hash-routed SPAs (crm_config.js hashRouting: Apollo, Leap), change
+        // only the hash so the app's router handles it without a full reload.
         var targetUrl = new URL(recordUrl, window.location.origin);
-        if (targetUrl.hash && targetUrl.origin === window.location.origin && window.location.hostname.includes('apollo.io')) {
+        if (targetUrl.hash && targetUrl.origin === window.location.origin && hashRoutingCrmFor(window.location.hostname)) {
           window.location.hash = targetUrl.hash;
         } else {
           window.location.href = recordUrl;

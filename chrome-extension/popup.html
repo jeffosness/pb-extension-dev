@@ -563,6 +563,31 @@
         </div>
 
         <!-- Forth CRM (Level 3) — contact-list selection -->
+        <!-- Leap CRM (L3, GH #292). Connect: paste the API key. -->
+        <div id="leapcrm-connect-card" class="card hidden">
+          <div class="card-title">Connect Leap CRM <span class="pill">Level 3</span></div>
+          <div class="help-text">
+            A Leap <strong>admin</strong> generates the key in Leap:
+            <strong>Settings → Developer → Generate Token</strong>. Paste it here.
+          </div>
+          <label for="leapcrm-api-key" class="mt-8">Leap API key</label>
+          <input type="password" id="leapcrm-api-key" placeholder="Paste your Leap API key" autocomplete="off" spellcheck="false" />
+          <div id="leapcrm-connect-status" class="status mt-4"></div>
+          <button id="leapcrm-save-key" class="primary mt-8">Connect Leap</button>
+        </div>
+
+        <!-- Leap CRM: launch from a workflow stage (newest leads first). -->
+        <div id="leapcrm-dial-card" class="card hidden">
+          <div class="card-title">Leap CRM <span class="pill">Level 3</span></div>
+          <label for="leapcrm-stage-select">Dial the newest leads in this stage</label>
+          <select id="leapcrm-stage-select"></select>
+          <label for="leapcrm-only-flag" class="mt-6">Only leads with this flag (optional)</label>
+          <select id="leapcrm-only-flag"><option value="">Any lead</option></select>
+          <div id="leapcrm-preview" class="help-text mt-6"></div>
+          <div id="leapcrm-dial-status" class="status"></div>
+          <button id="leapcrm-dial-action" class="primary" data-mode="">Loading…</button>
+        </div>
+
         <div id="forth-dial-card" class="card hidden">
           <div class="card-title">
             Forth CRM <span class="pill">Level 3</span>
@@ -749,6 +774,46 @@
         </div>
 
         <!-- Forth Settings (only when Forth is connected) -->
+        <!-- Leap CRM settings (GH #292): saved per PhoneBurner user on the server. -->
+        <div id="leapcrm-settings-card" class="card hidden">
+          <div class="card-title">Leap CRM</div>
+          <div id="leapcrm-settings-status" class="status"></div>
+
+          <label class="mt-8">Never dial customers with these flags</label>
+          <div id="leapcrm-exclude-flags" class="help-text"></div>
+
+          <label for="leapcrm-cooldown-value" class="mt-8">Skip anyone you called in the last</label>
+          <div>
+            <input type="number" id="leapcrm-cooldown-value" min="0" step="1" style="width: 70px;" />
+            <select id="leapcrm-cooldown-unit" style="width: auto;">
+              <option value="minutes">minutes</option>
+              <option value="hours">hours</option>
+              <option value="days">days</option>
+            </select>
+          </div>
+          <div class="help-text">0 = don't skip anyone for this.</div>
+
+          <label for="leapcrm-max-attempts" class="mt-8">Stop after this many calls to a customer</label>
+          <input type="number" id="leapcrm-max-attempts" min="0" step="1" style="width: 70px;" />
+          <div class="help-text">0 = no limit. A "Do Not Call" result always stops future calls.</div>
+
+          <label for="leapcrm-task-user" class="mt-8">Assign follow-up tasks to</label>
+          <select id="leapcrm-task-user"></select>
+
+          <label class="mt-8">After each call</label>
+          <div class="help-text">Every call adds a note to the lead's job in Leap. You can also move the job to a stage or create a follow-up task for specific results.</div>
+          <div id="leapcrm-rules"></div>
+          <button id="leapcrm-add-rule" class="mt-6">Add a result</button>
+
+          <div id="leapcrm-settings-save-status" class="status mt-8"></div>
+          <button id="leapcrm-save-settings" class="primary mt-6">Save Leap settings</button>
+
+          <div class="help-text mt-10">
+            Disconnecting removes the saved Leap API key on the server.
+          </div>
+          <button id="leapcrm-disconnect" class="danger">Disconnect Leap</button>
+        </div>
+
         <div id="forth-settings-card" class="card hidden">
           <div class="card-title">Forth Connection</div>
           <div id="forth-settings-status" class="status"></div>

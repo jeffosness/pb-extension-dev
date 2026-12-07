@@ -74,6 +74,15 @@ function forthEnabled() {
   return true;
 }
 
+// Leap CRM (L3, GH #292) feature gate. DEV ONLY while we pilot it with one
+// customer on an unpacked build pointed at the dev backend. TO LAUNCH: once the
+// prod backend has the leapcrm server code (prod tag), change this to
+// `return true`, flip leapcrmEnabled() in popup.js, and remove devOnly from the
+// leapcrm entry in crm_config.js.
+function leapcrmEnabled() {
+  return CURRENT_ENV === "dev";
+}
+
 // Per-user toggle for the in-page pill. Default true. The popup writes this
 // via the Click-to-Call settings card. Distinct from clickToCallEnabled()
 // (which is the env-level feature flag) so the user pref persists across
@@ -388,6 +397,24 @@ function detectCrmFromUrl(tabUrl) {
     const pageType = cidMatch ? "record" : "list";
     const recordId = cidMatch ? cidMatch[1] : null;
     return { host, path, crmId: "forth", crmName: "Forth CRM", level: 3, objectType: "contact", pageType, recordId };
+  }
+
+  // Leap CRM (L3, GH #292). Hash-routed app: a job page is
+  // /#/customer-jobs/{customerId}/job/{jobId}/... on app.jobprogress.com.
+  // Launching is from a workflow stage (server-side list), so every Leap page
+  // can launch; recordId is only used for follow-me. Gated like Forth was.
+  if (host.includes("jobprogress.com")) {
+    if (!leapcrmEnabled()) {
+      return { host, path, crmId: "generic", crmName: host, level: 1 };
+    }
+    let hash = "";
+    try { hash = new URL(tabUrl).hash || ""; } catch (e) {}
+    const jobMatch = hash.match(/\/customer-jobs\/([0-9]+)\/job\/([0-9]+)/);
+    return {
+      host, path, crmId: "leapcrm", crmName: "Leap CRM", level: 3, objectType: "job",
+      pageType: jobMatch ? "record" : "list",
+      recordId: jobMatch ? jobMatch[2] : null,
+    };
   }
 
   // Look up all other CRMs from shared registry
@@ -1447,6 +1474,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
 
         return sendResponse({ ok: true, sessionToken, dialUrl });
+      }
+
+      // -------------------------
+      // Leap CRM L3 (GH #292): launch from a workflow stage. The server builds
+      // the list (newest first, excluded flags / cooldown / attempts applied);
+      // the Leap tab is only needed so follow-me can drive it.
+      // -------------------------
+      if (msg.type === "LEAPCRM_LAUNCH_FROM_STAGE") {
+        if (!leapcrmEnabled()) {
+          return sendResponse({ ok: false, error: "Leap CRM isn't available in this version." });
+        }
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const leapTab = (tabs || []).find((t) => (t.url || "").includes("jobprogress.com"));
+        if (!leapTab || !leapTab.id) {
+          return sendResponse({ ok: false, error: "Open Leap (app.jobprogress.com) in this tab, then launch." });
+        }
+
+        await ensureContentScript(leapTab.id);
+
+        const stageCodes = Array.isArray(msg.stage_codes) ? msg.stage_codes.map(String) : [];
+        const onlyFlagId = Number(msg.only_flag_id) || 0;
+
+        try {
+          const hp = deriveHostPathFromTabUrl(leapTab.url || "");
+          await api("core/track_crm_usage.php", {
+            crm_id: "leapcrm",
+            host: hp.host || "app.jobprogress.com",
+            path: hp.path || "",
+            level: 3,
+            object_type: "jobs",
+            selected_count: 0,
+            launch_source: "stage",
+          });
+        } catch (e) {}
+
+        const resp = await api("crm/leapcrm/pb_dialsession_from_stage.php", {
+          stage_codes: stageCodes,
+          only_flag_id: onlyFlagId,
+          context: { url: leapTab.url || null, title: leapTab.title || null },
+        });
+
+        const sessionToken = resp.session_token || resp.data?.session_token || null;
+        const tempCode = resp.temp_code || resp.data?.temp_code || null;
+        const dialUrl =
+          resp.launch_url || resp.dialsession_url || resp.data?.launch_url || resp.data?.dialsession_url || null;
+
+        if (!sessionToken || !dialUrl) {
+          return sendResponse({ ok: false, error: resp?.error || "Failed to create dial session.", details: resp });
+        }
+
+        await registerSessionForTab(leapTab.id, sessionToken, tempCode, BASE_URL);
+
+        chrome.windows.create({ url: dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
+
+        return sendResponse({
+          ok: true, sessionToken, dialUrl,
+          contacts_sent: resp.contacts_sent, stopped_early: resp.stopped_early || null,
+        });
       }
 
       // -------------------------
