@@ -19,8 +19,10 @@
 // hang off the job). Mirrors forth/pb_dialsession_selection.php.
 //
 // Accepts: { client_id, stage_codes?: string[], only_flag_id?: int, dry_run?: bool, context? }
-// Returns (dry run): { ok, dry_run: true, total_in_stages, pages_read, selected, counts }
-// Returns (launch):  { ok, session_token, temp_code, dialsession_url, launch_url, contacts_sent, skipped, counts, pb_ms }
+// Returns (dry run): { ok, dry_run: true, stage_codes, stage_names, total_in_stages, pages_read, stopped_early, selected, counts }
+// Returns (launch):  { ok, session_token, temp_code, dialsession_url, launch_url, contacts_sent, skipped, counts, stage_names, stopped_early, pb_ms }
+// stopped_early: null, or why we dialed fewer than 500 before reaching the end of the stage
+//   ('time_budget' | 'page_limit' | 'leap_error').
 //
 // IMPORTANT: Extension-facing endpoint => return FLAT keys. Use api_ok_flat().
 
@@ -33,11 +35,12 @@ require_once __DIR__ . '/leapcrm_helpers.php';
 // -----------------------------------------------------------------------------
 $data      = json_input();
 $client_id = get_client_id_or_fail($data);
-rate_limit_or_fail($client_id, 20);
+$dryRun    = !empty($data['dry_run']);
+// Each call can read up to ~25 Leap pages against Leap's 60/minute budget for
+// the customer's key, so previews get their own, lower limit.
+rate_limit_or_fail($dryRun ? 'preview:' . $client_id : $client_id, $dryRun ? 6 : 10);
 $member_user_id = resolve_member_user_id_for_client($client_id);
 $cidHash   = substr(hash('sha256', (string)$client_id), 0, 12);
-
-$dryRun = !empty($data['dry_run']);
 
 $pat = load_pb_token($client_id);
 if (!$pat && !$dryRun) {
@@ -65,23 +68,26 @@ $leapFail = function (string $what, int $code, $json, array $info) use ($cidHash
   if ($code === 401) {
     api_error('Leap no longer accepts your saved API key. Reconnect Leap with a new key.', 'leapcrm_reconnect', 401);
   }
+  if ($code === 403) {
+    api_error('Your Leap API key isn\'t allowed to read your ' . $what . '. Generate the key from a Leap admin account and reconnect.', 'forbidden', 403);
+  }
   if ($code === 429) {
     api_error('Leap is rate-limiting requests right now. Wait a minute and launch again.', 'rate_limited', 429);
   }
-  api_error('Could not read your leads from Leap. Please try again.', 'upstream_error', 502, ['provider_msg' => $fail['message']]);
+  api_error('Could not read your ' . $what . ' from Leap. Please try again.', 'upstream_error', 502, ['provider_msg' => $fail['message']]);
 };
 
 // -----------------------------------------------------------------------------
 // Settings: this user's saved Leap preferences, checked against the account's
-// real stages and flags (leapcrm_prefs_normalize fills the defaults).
+// real stages and flags (every page of each).
 // -----------------------------------------------------------------------------
-[$sCode, $sJson, , $sInfo] = leapcrm_api_get_json_retry($apiKey, 'workflow/stages?limit=100');
-if ($sCode < 200 || $sCode >= 300 || !is_array($sJson['data'] ?? null)) $leapFail('stages', $sCode, $sJson, $sInfo);
-[$fCode, $fJson, , $fInfo] = leapcrm_api_get_json_retry($apiKey, 'flags?flag_for=customer&limit=100');
-if ($fCode < 200 || $fCode >= 300 || !is_array($fJson['data'] ?? null)) $leapFail('flags', $fCode, $fJson, $fInfo);
+[$sCode, $stageItems, $sJson, $sInfo] = leapcrm_api_get_all($apiKey, 'workflow/stages');
+if ($stageItems === null) $leapFail('stages', $sCode, $sJson, $sInfo);
+[$fCode, $flagItems, $fJson, $fInfo] = leapcrm_api_get_all($apiKey, 'flags?flag_for=customer');
+if ($flagItems === null) $leapFail('flags', $fCode, $fJson, $fInfo);
 
-$stages = leapcrm_stage_options($sJson);
-$flags  = leapcrm_flag_options($fJson);
+$stages = leapcrm_stage_options($stageItems);
+$flags  = leapcrm_flag_options($flagItems);
 
 $settings = $member_user_id ? load_user_settings($member_user_id) : null;
 $saved    = is_array($settings) ? ($settings['crm_preferences']['leapcrm'] ?? []) : [];
@@ -91,11 +97,22 @@ if (is_array($data['stage_codes'] ?? null) && $data['stage_codes']) {
   $saved['stage_codes'] = $data['stage_codes'];
 }
 $prefs = leapcrm_prefs_normalize($saved, $stages, $flags);
+
+// A chosen stage or excluded flag that no longer exists must never quietly
+// turn into "dial a different list" or "stop excluding DNC".
+if ($prefs['missing_stage_codes']) {
+  api_log('leapcrm_stage_launch.stage_missing', ['client_id_hash' => $cidHash, 'missing' => count($prefs['missing_stage_codes'])]);
+  api_error('A Leap stage you chose no longer exists. Pick the stage again in the Leap settings.', 'stage_missing', 409);
+}
+if ($prefs['missing_flag_ids']) {
+  api_log('leapcrm_stage_launch.flag_missing', ['client_id_hash' => $cidHash, 'missing' => count($prefs['missing_flag_ids'])]);
+  api_error('A Leap flag you exclude (like DNC) no longer exists in Leap. Check your excluded flags in the Leap settings before dialing.', 'flag_missing', 409);
+}
 if (!$prefs['stage_codes']) {
   api_error('Your Leap account has no workflow stages to dial from.', 'bad_request', 400);
 }
 
-$onlyFlagId = (int)($data['only_flag_id'] ?? 0);
+$onlyFlagId = is_scalar($data['only_flag_id'] ?? null) ? (int)$data['only_flag_id'] : 0;
 if ($onlyFlagId > 0 && !in_array($onlyFlagId, array_column($flags, 'id'), true)) {
   api_error('That Leap flag no longer exists. Pick another one.', 'bad_request', 400);
 }
@@ -107,11 +124,21 @@ $filters = [
   'max_attempts'     => $prefs['max_attempts'],
 ];
 
-$calls = leapcrm_calls_load(leapcrm_calls_owner($member_user_id, (string)$client_id));
+$owner = leapcrm_calls_owner($member_user_id, (string)$client_id);
+$calls = leapcrm_calls_load($owner);
+if ($calls === null) {
+  // A broken history file must not read as "never called" (that would
+  // silently switch the cooldown and attempts cap off).
+  api_log('leapcrm_stage_launch.calls_unreadable', ['client_id_hash' => $cidHash, 'owner_type' => $owner[0]]);
+  api_error('Could not read your Leap call history, so we can\'t tell who was called recently. Please contact PhoneBurner support.', 'server_error', 500);
+}
 
 // -----------------------------------------------------------------------------
 // Read jobs newest first (Leap ignores sort params; newest-created is its only
-// order), page by page, until 500 are selected or the stage runs out.
+// order), page by page, until 500 are selected, the stage runs out, or the
+// time budget is spent. If Leap fails or rate-limits after the first page, we
+// stop and dial what we already have (the newest leads) instead of throwing
+// the whole launch away.
 // -----------------------------------------------------------------------------
 $stageQuery = implode('&', array_map(fn($c) => 'stages[]=' . rawurlencode($c), $prefs['stage_codes']));
 $include    = 'includes[]=customer.flags&includes[]=customer.phones&includes[]=address';
@@ -120,11 +147,24 @@ $state = [];
 $now   = time();
 $total = null;
 $pagesRead = 0;
+$stoppedEarly = null;   // null | 'time_budget' | 'page_limit' | 'leap_error'
+$reachedEnd   = false;
 $t0 = microtime(true);
 
 for ($page = 1; $page <= LEAPCRM_MAX_PAGES; $page++) {
-  [$jCode, $jJson, , $jInfo] = leapcrm_api_get_json_retry($apiKey, "jobs?{$stageQuery}&{$include}&limit=100&page={$page}", 30);
-  if ($jCode < 200 || $jCode >= 300 || !is_array($jJson['data'] ?? null)) $leapFail('jobs', $jCode, $jJson, $jInfo);
+  if ($page > 1 && (microtime(true) - $t0) > LEAPCRM_SCAN_BUDGET_S) { $stoppedEarly = 'time_budget'; break; }
+
+  [$jCode, $jJson, , $jInfo] = leapcrm_api_get_json_retry($apiKey, "jobs?{$stageQuery}&{$include}&limit=100&page={$page}", 20);
+  if ($jCode < 200 || $jCode >= 300 || !is_array($jJson['data'] ?? null)) {
+    if ($page === 1) $leapFail('leads', $jCode, $jJson, $jInfo);
+    $fail = describe_api_failure($jInfo, $jJson);
+    api_log('leapcrm_stage_launch.stopped_early', [
+      'client_id_hash' => $cidHash, 'page' => $page, 'status' => $fail['status'],
+      'provider_msg' => $fail['message'], 'curl_error' => $fail['curl_error'],
+    ]);
+    $stoppedEarly = 'leap_error';
+    break;
+  }
   $pagesRead++;
 
   $pg = $jJson['meta']['pagination'] ?? [];
@@ -134,12 +174,20 @@ for ($page = 1; $page <= LEAPCRM_MAX_PAGES; $page++) {
 
   if (count($state['selected'] ?? []) >= LEAPCRM_SESSION_CAP) break;
   $lastPage = (int)($pg['total_pages'] ?? 0);
-  if (!$jJson['data'] || ($lastPage > 0 && $page >= $lastPage)) break;
+  if (!$jJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
+}
+$selected = $state['selected'] ?? [];
+if ($stoppedEarly === null && !$reachedEnd && count($selected) < LEAPCRM_SESSION_CAP) {
+  $stoppedEarly = 'page_limit';
 }
 
-$selected = $state['selected'] ?? [];
-$counts   = $state['counts'] ?? [];
+$counts = $state['counts'] ?? [];
 $counts['selected'] = count($selected);
+
+$stageNames = [];
+foreach ($stages as $s) {
+  if (in_array($s['code'], $prefs['stage_codes'], true)) $stageNames[] = $s['name'];
+}
 
 api_log('leapcrm_stage_launch.selected', [
   'client_id_hash'  => $cidHash,
@@ -147,26 +195,31 @@ api_log('leapcrm_stage_launch.selected', [
   'stages'          => count($prefs['stage_codes']),
   'total_in_stages' => $total,
   'pages_read'      => $pagesRead,
+  'stopped_early'   => $stoppedEarly,
   'fetch_ms'        => (int) round((microtime(true) - $t0) * 1000),
   'counts'          => $counts,
   'only_flag'       => $onlyFlagId > 0,
+  'excluded_flags'  => count($filters['exclude_flag_ids']),
   'cooldown_s'      => $filters['cooldown_seconds'],
   'max_attempts'    => $filters['max_attempts'],
+  'owner_type'      => $owner[0],
 ]);
 
 if ($dryRun) {
   api_ok_flat([
     'dry_run'         => true,
+    'stage_codes'     => $prefs['stage_codes'],
+    'stage_names'     => $stageNames,
     'total_in_stages' => $total,
     'pages_read'      => $pagesRead,
-    'hit_page_limit'  => $pagesRead >= LEAPCRM_MAX_PAGES && $counts['selected'] < LEAPCRM_SESSION_CAP,
+    'stopped_early'   => $stoppedEarly,
     'selected'        => $counts['selected'],
     'counts'          => $counts,
   ]);
 }
 
 if (!$selected) {
-  api_error('No leads to dial in that stage right now: every lead was excluded by a flag, has no phone, or was called recently.', 'bad_request', 400, [
+  api_error(leapcrm_empty_reason($counts), 'bad_request', 400, [
     'counts' => $counts,
   ]);
 }
@@ -242,11 +295,6 @@ $callbacks = [
   ],
 ];
 
-$stageNames = [];
-foreach ($stages as $s) {
-  if (in_array($s['code'], $prefs['stage_codes'], true)) $stageNames[] = $s['name'];
-}
-
 $payload = [
   'name'        => 'Leap – ' . (implode(', ', $stageNames) ?: 'stage') . ' – ' . gmdate('c'),
   'contacts'    => $pbContacts,
@@ -316,7 +364,12 @@ save_session_state($session_token, $sessionState);
 
 $tempCode = temp_code_store($session_token, 300);
 
-$skipped = array_sum($counts) - $counts['selected'] - ($counts['scanned'] ?? 0);
+// Leads read but not dialed, for any reason (not counting repeats of a job
+// we'd already seen on an earlier page).
+$skipped = 0;
+foreach (['duplicate_customer', 'flags_unknown', 'excluded_flag', 'not_test_flag', 'no_phone', 'called_recently', 'attempts_reached'] as $k) {
+  $skipped += (int)($counts[$k] ?? 0);
+}
 
 api_ok_flat([
   'session_token'   => $session_token,
@@ -326,5 +379,7 @@ api_ok_flat([
   'contacts_sent'   => count($pbContacts),
   'skipped'         => $skipped,
   'counts'          => $counts,
+  'stage_names'     => $stageNames,
+  'stopped_early'   => $stoppedEarly,
   'pb_ms'           => $pb_ms,
 ]);
