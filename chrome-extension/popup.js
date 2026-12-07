@@ -685,12 +685,17 @@ let HS_STATE = { connected: false, portalId: null, hasTaskScope: false };
 let CLOSE_STATE = { connected: false };
 let APOLLO_STATE = { connected: false };
 let FORTH_STATE = { connected: false };
-let LEAPCRM_STATE = { connected: false, options: null, optionsError: null, previewed: false, dialFilled: false, settingsRendered: false, settingsLoaded: false };
+let LEAPCRM_OPTIONS_INFLIGHT = null;
+let LEAPCRM_STATE = { connected: false, options: null, optionsError: null, previewed: false, dialFilled: false, settingsRendered: false, settingsLoaded: false, gen: 0 };
 
 // Forget everything shown for the current Leap account (after connecting or
 // disconnecting), so a different account's stages/flags/settings are loaded
 // fresh and a stale preview can't land.
 function leapcrmResetUi() {
+  // A new generation: any options request still in flight belongs to the
+  // previous connection and is discarded when it lands.
+  LEAPCRM_STATE.gen++;
+  LEAPCRM_OPTIONS_INFLIGHT = null;
   LEAPCRM_STATE.options = null;
   LEAPCRM_STATE.optionsError = null;
   LEAPCRM_STATE.previewed = false;
@@ -2196,20 +2201,22 @@ async function disconnectLeapcrm() {
 // the server. Cached for the life of the popup.
 // The dial and settings cards both ask at once while the popup opens; share
 // one request (each costs several reads of the customer's Leap rate budget).
-let LEAPCRM_OPTIONS_INFLIGHT = null;
 async function loadLeapcrmOptions(force = false) {
   if (LEAPCRM_STATE.options && !force) return LEAPCRM_STATE.options;
-  if (LEAPCRM_OPTIONS_INFLIGHT) return LEAPCRM_OPTIONS_INFLIGHT;
-  LEAPCRM_OPTIONS_INFLIGHT = fetchLeapcrmOptions();
+  if (LEAPCRM_OPTIONS_INFLIGHT && !force) return LEAPCRM_OPTIONS_INFLIGHT;
+  const p = fetchLeapcrmOptions(LEAPCRM_STATE.gen);
+  LEAPCRM_OPTIONS_INFLIGHT = p;
   try {
-    return await LEAPCRM_OPTIONS_INFLIGHT;
+    return await p;
   } finally {
-    LEAPCRM_OPTIONS_INFLIGHT = null;
+    if (LEAPCRM_OPTIONS_INFLIGHT === p) LEAPCRM_OPTIONS_INFLIGHT = null;
   }
 }
 
-async function fetchLeapcrmOptions() {
+async function fetchLeapcrmOptions(gen) {
   const resp = await hsPost("crm/leapcrm/leapcrm_options.php");
+  // The connection changed while this was loading: it's another account's data.
+  if (gen !== LEAPCRM_STATE.gen) return null;
   if (!resp || resp.ok !== true) {
     LEAPCRM_STATE.optionsError = getErrorMessage(resp, "Could not load your Leap settings.");
     return null;
@@ -2379,12 +2386,12 @@ function leapcrmRuleRow(rule, stages) {
   row.className = "leapcrm-rule mt-6";
   row.style.cssText = "border:1px solid #e5e7eb;border-radius:6px;padding:6px;";
 
-  const status = document.createElement("input");
-  status.type = "text";
+  // One PhoneBurner result name per line (names can contain commas).
+  const status = document.createElement("textarea");
+  status.rows = 2;
   status.className = "leapcrm-rule-status";
-  status.placeholder = "PhoneBurner result, e.g. Set Appointment";
-  // Several names for the same result can be listed, separated by commas.
-  status.value = (rule.statuses || []).join(", ");
+  status.placeholder = "PhoneBurner result, e.g. Set Appointment (one per line)";
+  status.value = (rule.statuses || []).join(String.fromCharCode(10));
 
   const stageSel = document.createElement("select");
   stageSel.className = "leapcrm-rule-stage mt-4";
@@ -2510,7 +2517,7 @@ async function saveLeapcrmSettings() {
   const rules = Array.from(document.querySelectorAll("#leapcrm-rules .leapcrm-rule"))
     .map((row) => ({
       statuses: (row.querySelector(".leapcrm-rule-status")?.value || "")
-        .split(",").map((s) => s.trim()).filter(Boolean),
+        .split(String.fromCharCode(10)).map((s) => s.trim()).filter(Boolean),
       stage_code: row.querySelector(".leapcrm-rule-stage")?.value || "",
       create_task: !!row.querySelector(".leapcrm-rule-task")?.checked,
       task_due_days: Number(row.querySelector(".leapcrm-rule-days")?.value || 1),
