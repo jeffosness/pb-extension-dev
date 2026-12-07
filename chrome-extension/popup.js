@@ -2261,7 +2261,9 @@ async function refreshLeapcrmDialUi() {
   }
 
   if (btn) { btn.textContent = "Loading…"; btn.disabled = true; }
+  const gen = LEAPCRM_STATE.gen;
   const opts = await loadLeapcrmOptions();
+  if (gen !== LEAPCRM_STATE.gen) return; // connection changed meanwhile; a newer refresh owns the UI
   if (!opts) {
     if (status) status.textContent = LEAPCRM_STATE.optionsError || "Could not load your Leap stages.";
     if (btn) { btn.textContent = "Launch Dial Session"; btn.disabled = true; }
@@ -2434,7 +2436,9 @@ async function renderLeapcrmSettings(force = false) {
   // and silently switch off DNC exclusion, the cooldown and the rules.
   LEAPCRM_STATE.settingsLoaded = false;
   if (saveBtn) saveBtn.disabled = true;
+  const gen = LEAPCRM_STATE.gen;
   const opts = await loadLeapcrmOptions(force);
+  if (gen !== LEAPCRM_STATE.gen) return; // connection changed meanwhile; a newer render owns the UI
   if (!opts) {
     if (statusEl) statusEl.textContent = (LEAPCRM_STATE.optionsError || "Could not load your Leap settings.") + " Reopen this popup to try again.";
     LEAPCRM_STATE.settingsRendered = false;   // allow a retry
