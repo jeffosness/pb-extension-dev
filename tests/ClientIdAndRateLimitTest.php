@@ -69,6 +69,13 @@ final class ClientIdAndRateLimitTest extends TestCase
     }
 
     #[Test]
+    public function ipv4_mapped_ipv6_is_keyed_as_ipv4(): void
+    {
+        $this->assertSame('ip:203.0.113.7', rate_limit_ip_key('::ffff:203.0.113.7'));
+        $this->assertNotSame(rate_limit_ip_key('::ffff:1.2.3.4'), rate_limit_ip_key('::ffff:203.0.113.7'));
+    }
+
+    #[Test]
     public function garbage_ip_gets_one_shared_bucket(): void
     {
         $this->assertSame('ip:unknown', rate_limit_ip_key(''));

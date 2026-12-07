@@ -2188,10 +2188,14 @@ function rate_limit_check(string $client_id, int $maxPerMinute = 60): bool {
     // pass, and overwrite each other's timestamps, so a parallel burst sailed
     // past the limit (PR #296 review).
     $fh = @fopen($cacheFile, 'c+');
-    if ($fh === false) {
-        return true; // can't track (same fail-open behavior as before)
+    if ($fh === false || !@flock($fh, LOCK_EX)) {
+        // Can't lock (or can't open for writing): don't touch the file, but
+        // still enforce whatever it already says, like the old code did.
+        if ($fh !== false) fclose($fh);
+        $data  = @file_get_contents($cacheFile);
+        $times = $data ? array_filter(array_map('intval', explode(',', trim($data))), fn($t) => $t > $window) : [];
+        return count($times) < $maxPerMinute;
     }
-    @flock($fh, LOCK_EX);
     $data  = stream_get_contents($fh);
     $times = $data ? array_map('intval', explode(',', trim($data))) : [];
 
@@ -2229,6 +2233,11 @@ function rate_limit_ip_key(?string $ip = null): string {
         return 'ip:unknown';
     }
     if (strlen($bin) === 16) {
+        // IPv4-mapped (::ffff:a.b.c.d) is really an IPv4 caller: key it as one,
+        // or every such caller would share the single all-zero /64.
+        if (substr($bin, 0, 12) === hex2bin('00000000000000000000ffff')) {
+            return 'ip:' . inet_ntop(substr($bin, 12));
+        }
         return 'ip6:' . bin2hex(substr($bin, 0, 8));
     }
     return 'ip:' . $ip;
