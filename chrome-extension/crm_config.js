@@ -43,6 +43,8 @@ const CRM_REGISTRY = [
     displayName: "Apollo.io",
     level: 3,
     hostMatch: "apollo.io",
+    // Hash-routed app (records at /#/contacts/{id}): follow-me changes the hash.
+    hashRouting: true,
   },
   {
     id: "agencyzoom",
@@ -64,5 +66,21 @@ const CRM_REGISTRY = [
     // "client." silently dropped login.forthcrm.com users to generic L1 (the
     // content script disagreed with background), which broke launch + follow-me.
     hostMatch: "forthcrm.com",
+  },
+  {
+    // Leap CRM (home improvement; was JobProgress, still served from
+    // app.jobprogress.com). L3, API-key integration, GH #292. devOnly until the
+    // live pilot passes: TO LAUNCH, remove devOnly here AND flip
+    // leapcrmEnabled() in background.js and popup.js to return true.
+    id: "leapcrm",
+    displayName: "Leap CRM",
+    level: 3,
+    hostMatch: "jobprogress.com",
+    devOnly: true,
+    // Hash-routed app: a job lives at /#/customer-jobs/{customerId}/job/{jobId}/overview.
+    hashRouting: true,
+    // The record is the JOB: tabs inside it (overview, notes, …) change the
+    // hash but are the same record, so follow-me must not yank the rep back.
+    hashRecordPattern: "/job/([0-9]+)",
   },
 ];
