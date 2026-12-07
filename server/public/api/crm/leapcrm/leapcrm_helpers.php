@@ -684,30 +684,24 @@ function leapcrm_call_note(array $payload, string $status, int $durationSec): st
 
 /**
  * Saved "what each call result does in Leap" rules → a normalized list,
- * resolved against the account's stages and flags (done once at launch and
- * stored in the session, so the call logger needs no extra Leap calls).
+ * resolved against the account's stages (done once at launch and stored in the
+ * session, so the call logger needs no extra Leap calls).
  *
  * Saved shape (crm_preferences.leapcrm.result_rules):
- *   [{ "status": "Set Appointment", "stage_code": "649809502",
- *      "add_flag_id": 0, "create_task": false, "task_due_days": 1 }, ...]
- * Defaults, only when nothing was ever saved, and only for things the
- * account actually has:
- *   - "Do Not Call" / "DNC" / "Do Not Contact" → add the excluded flag named DNC
- *   - "Set Appointment" → move to the stage named "Appointment"
- * Every call also gets a note; rules only add to that.
+ *   [{ "statuses": ["set appointment"], "stage_code": "649809502",
+ *      "create_task": false, "task_due_days": 1 }, ...]
+ * ("status": "Set Appointment", a single name, is accepted too.)
+ * Default, only when nothing was ever saved, and only if the account has it:
+ *   "Set Appointment" → move to the stage named "Appointment"
+ * Every call also gets a note. "Do Not Call" needs no rule: it always marks
+ * the customer in the rep's call history (Leap customer flags can't be
+ * written safely; see docs/crm-payloads/leapcrm/README.md).
  */
 function leapcrm_result_rules_normalize($saved, array $stages, array $flags): array {
   $stageCodes = array_column($stages, 'code');
-  $flagIds    = array_column($flags, 'id');
 
   if (!is_array($saved)) {
     $rules = [];
-    foreach ($flags as $f) {
-      if (strcasecmp(trim($f['title']), 'DNC') === 0) {
-        $rules[] = ['statuses' => ['do not call', 'dnc', 'do not contact'], 'stage_code' => '', 'add_flag_id' => $f['id'], 'create_task' => false, 'task_due_days' => 1];
-        break;
-      }
-    }
     foreach ($stages as $s) {
       if (strcasecmp(trim($s['name']), 'Appointment') === 0) {
         $rules[] = ['statuses' => ['set appointment'], 'stage_code' => $s['code'], 'add_flag_id' => 0, 'create_task' => false, 'task_due_days' => 1];
@@ -719,15 +713,20 @@ function leapcrm_result_rules_normalize($saved, array $stages, array $flags): ar
 
   $rules = [];
   foreach ($saved as $r) {
-    if (!is_array($r) || !is_scalar($r['status'] ?? null)) continue;
-    $status = strtolower(trim((string)$r['status']));
-    if ($status === '') continue;
+    if (!is_array($r)) continue;
+    $names = [];
+    if (is_array($r['statuses'] ?? null)) {
+      foreach ($r['statuses'] as $n) if (is_scalar($n)) $names[] = strtolower(trim((string)$n));
+    } elseif (is_scalar($r['status'] ?? null)) {
+      $names[] = strtolower(trim((string)$r['status']));
+    }
+    $names = array_values(array_unique(array_filter($names, fn($n) => $n !== '')));
+    if (!$names) continue;
     $stage = is_scalar($r['stage_code'] ?? null) ? (string)$r['stage_code'] : '';
-    $flag  = is_numeric($r['add_flag_id'] ?? null) ? (int)$r['add_flag_id'] : 0;
     $rules[] = [
-      'statuses'      => [$status],
+      'statuses'      => $names,
       'stage_code'    => in_array($stage, $stageCodes, true) ? $stage : '',
-      'add_flag_id'   => in_array($flag, $flagIds, true) ? $flag : 0,
+      'add_flag_id'   => 0,   // never written to Leap (PUT /customers wipes fields)
       'create_task'   => !empty($r['create_task']),
       'task_due_days' => is_numeric($r['task_due_days'] ?? null) ? (int)min(max(0, (float)$r['task_due_days']), 365) : 1,
     ];

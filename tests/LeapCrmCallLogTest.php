@@ -125,12 +125,12 @@ final class LeapCrmCallLogTest extends TestCase
     ];
 
     #[Test]
-    public function defaults_map_dnc_to_the_flag_and_appointments_to_the_stage(): void
+    public function the_default_moves_appointments_to_the_appointment_stage(): void
     {
         $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
-        $this->assertSame(31976, leapcrm_rule_for_status('Do Not Call', $rules)['add_flag_id']);
-        $this->assertSame(31976, leapcrm_rule_for_status('DNC', $rules)['add_flag_id']);
         $this->assertSame('649809502', leapcrm_rule_for_status('set appointment', $rules)['stage_code']);
+        // No default for Do Not Call: it's handled by the history marker, not a rule.
+        $this->assertNull(leapcrm_rule_for_status('Do Not Call', $rules));
         $this->assertNull(leapcrm_rule_for_status('No Answer', $rules));
     }
 
@@ -145,7 +145,7 @@ final class LeapCrmCallLogTest extends TestCase
     {
         $rules = leapcrm_result_rules_normalize([
             ['status' => 'Call Back', 'create_task' => true, 'task_due_days' => 2],
-            ['status' => 'Not Interested', 'stage_code' => 'deleted-stage', 'add_flag_id' => 25],
+            ['statuses' => ['Not Interested', 'NI'], 'stage_code' => 'deleted-stage', 'add_flag_id' => 25],
             ['status' => ['bad']],
             'junk',
         ], $this->stages, $this->flags);
@@ -153,10 +153,11 @@ final class LeapCrmCallLogTest extends TestCase
         $cb = leapcrm_rule_for_status('call back', $rules);
         $this->assertTrue($cb['create_task']);
         $this->assertSame(2, $cb['task_due_days']);
-        $ni = leapcrm_rule_for_status('Not Interested', $rules);
+        $ni = leapcrm_rule_for_status('ni', $rules);
+        $this->assertSame(['not interested', 'ni'], $ni['statuses'], 'every saved name round-trips');
         $this->assertSame('', $ni['stage_code'], 'a stage that no longer exists is not used');
-        $this->assertSame(25, $ni['add_flag_id']);
-        $this->assertNull(leapcrm_rule_for_status('Do Not Call', $rules), 'saving rules replaces the defaults');
+        $this->assertSame(0, $ni['add_flag_id'], 'flags are never written to Leap');
+        $this->assertNull(leapcrm_rule_for_status('set appointment', $rules), 'saving rules replaces the default');
     }
 
     #[Test]
