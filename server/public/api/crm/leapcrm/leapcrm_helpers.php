@@ -508,3 +508,221 @@ function leapcrm_calls_load(string $owner): ?array {
   if (!is_array($data) || !is_array($data['customers'] ?? null)) return null;
   return $data['customers'];
 }
+
+/**
+ * Record one call to a customer in this user's call history (the cooldown and
+ * attempts cap read it at launch). Locked read-modify-write so two calls
+ * finishing at once can't lose an attempt. Entries untouched for 180 days are
+ * pruned. Returns false if the history couldn't be written (the caller logs it).
+ */
+function leapcrm_calls_record(string $owner, string $customerId, int $now): bool {
+  if ($customerId === '' || !preg_match('/^[0-9A-Za-z_-]+$/', $customerId)) return false;
+  $path = leapcrm_calls_path($owner);
+  $lock = @fopen($path . '.lock', 'c');
+  if ($lock === false || !@flock($lock, LOCK_EX)) {
+    if ($lock !== false) fclose($lock);
+    return false;
+  }
+  try {
+    $customers = [];
+    if (is_file($path)) {
+      $data = json_decode((string)@file_get_contents($path), true);
+      // A corrupt file is replaced rather than appended to; the launch refuses
+      // while it's corrupt, so this is the self-heal.
+      if (is_array($data['customers'] ?? null)) $customers = $data['customers'];
+    }
+    $prev = is_array($customers[$customerId] ?? null) ? $customers[$customerId] : [];
+    $customers[$customerId] = ['last' => $now, 'n' => (int)($prev['n'] ?? 0) + 1];
+
+    $cutoff = $now - 180 * 86400;
+    $customers = array_filter($customers, fn($c) => is_array($c) && (int)($c['last'] ?? 0) >= $cutoff);
+
+    atomic_write_json($path, ['customers' => $customers, 'updated_at' => date('c', $now)]);
+    return true;
+  } catch (\Throwable $e) {
+    return false;
+  } finally {
+    @flock($lock, LOCK_UN);
+    fclose($lock);
+  }
+}
+
+// =============================================================================
+// Call results back to Leap (GH #292 PR 3)
+// =============================================================================
+
+/**
+ * Write the DNC (or any) flag onto the Leap customer? OFF until verified.
+ * Leap's only way to add a customer flag is PUT /customers/{id}, which takes
+ * the whole record as a form (incl. the customer's `note`) and may blank
+ * fields we don't resend. TO ENABLE: verify on a test customer that a PUT with
+ * the re-sent record + flag_ids keeps every other field and adds (not
+ * replaces) flags, then return true here. (#292)
+ */
+function leapcrm_flag_write_enabled(): bool {
+  return false;
+}
+
+/**
+ * POST/PUT to the Leap API. $fields are sent form-encoded (Leap accepts
+ * application/x-www-form-urlencoded on every write we make; list values like
+ * users[] are expanded by http_build_query). Same tuple as leapcrm_api_get_json.
+ * Pure: never api_error()s, safe in webhook context.
+ */
+function leapcrm_api_send(string $apiKey, string $method, string $path, array $fields, int $timeout = 15): array {
+  $ch = curl_init(LEAPCRM_API_BASE . ltrim($path, '/'));
+  curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_CUSTOMREQUEST  => strtoupper($method),
+    CURLOPT_POSTFIELDS     => http_build_query($fields),
+    CURLOPT_HTTPHEADER     => [
+      'Authorization: Bearer ' . $apiKey,
+      'Accept: application/json',
+      'Content-Type: application/x-www-form-urlencoded',
+    ],
+    CURLOPT_TIMEOUT => $timeout,
+  ]);
+  $raw  = curl_exec($ch);
+  $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+  $err  = curl_error($ch);
+  curl_close($ch);
+  $json = (is_string($raw) && $raw !== '') ? json_decode($raw, true) : null;
+  $info = ['http_code' => $code, 'raw_body' => is_string($raw) ? $raw : ''];
+  if ($err !== '') $info['curl_error'] = $err;
+  return [$code, $json, $raw, $info];
+}
+
+/**
+ * The note we put on the Leap job after a call. Plain text. Starts with who
+ * called (the Leap API key belongs to a hidden API user, so Leap itself would
+ * not show the rep). Built from the real call_done payload
+ * (docs/crm-payloads/phoneburner/call_done.json).
+ */
+function leapcrm_call_note(array $payload, string $status, int $durationSec): string {
+  $agent = trim(((string)($payload['agent']['first_name'] ?? '')) . ' ' . ((string)($payload['agent']['last_name'] ?? '')));
+  $who   = $agent !== '' ? $agent : 'PhoneBurner';
+  $connected = (string)($payload['connected'] ?? '') === '1';
+
+  $lines = [];
+  $lines[] = 'PhoneBurner call by ' . $who . ': ' . ($status !== '' ? $status : 'No result');
+  $dur = sprintf('%d:%02d', intdiv(max(0, $durationSec), 60), max(0, $durationSec) % 60);
+  $lines[] = ($connected ? 'Connected' : 'Not connected') . ', ' . $dur;
+
+  $notes = is_array($payload['call_notes'] ?? null) ? $payload['call_notes'] : [];
+  foreach ($notes as $n) {
+    if (is_scalar($n) && trim((string)$n) !== '') $lines[] = 'Notes: ' . trim((string)$n);
+  }
+
+  $rec = (string)($payload['recording_url_public'] ?? '');
+  if ($connected && preg_match('#^https?://#i', $rec)) {
+    $lines[] = 'Recording: ' . preg_replace('#^http://#i', 'https://', $rec);
+  }
+  return implode("\n", $lines);
+}
+
+/**
+ * Saved "what each call result does in Leap" rules → a normalized list,
+ * resolved against the account's stages and flags (done once at launch and
+ * stored in the session, so the call logger needs no extra Leap calls).
+ *
+ * Saved shape (crm_preferences.leapcrm.result_rules):
+ *   [{ "status": "Set Appointment", "stage_code": "649809502",
+ *      "add_flag_id": 0, "create_task": false, "task_due_days": 1 }, ...]
+ * Defaults, only when nothing was ever saved, and only for things the
+ * account actually has:
+ *   - "Do Not Call" / "DNC" / "Do Not Contact" → add the excluded flag named DNC
+ *   - "Set Appointment" → move to the stage named "Appointment"
+ * Every call also gets a note; rules only add to that.
+ */
+function leapcrm_result_rules_normalize($saved, array $stages, array $flags): array {
+  $stageCodes = array_column($stages, 'code');
+  $flagIds    = array_column($flags, 'id');
+
+  if (!is_array($saved)) {
+    $rules = [];
+    foreach ($flags as $f) {
+      if (strcasecmp(trim($f['title']), 'DNC') === 0) {
+        $rules[] = ['statuses' => ['do not call', 'dnc', 'do not contact'], 'stage_code' => '', 'add_flag_id' => $f['id'], 'create_task' => false, 'task_due_days' => 1];
+        break;
+      }
+    }
+    foreach ($stages as $s) {
+      if (strcasecmp(trim($s['name']), 'Appointment') === 0) {
+        $rules[] = ['statuses' => ['set appointment'], 'stage_code' => $s['code'], 'add_flag_id' => 0, 'create_task' => false, 'task_due_days' => 1];
+        break;
+      }
+    }
+    return $rules;
+  }
+
+  $rules = [];
+  foreach ($saved as $r) {
+    if (!is_array($r) || !is_scalar($r['status'] ?? null)) continue;
+    $status = strtolower(trim((string)$r['status']));
+    if ($status === '') continue;
+    $stage = is_scalar($r['stage_code'] ?? null) ? (string)$r['stage_code'] : '';
+    $flag  = is_numeric($r['add_flag_id'] ?? null) ? (int)$r['add_flag_id'] : 0;
+    $rules[] = [
+      'statuses'      => [$status],
+      'stage_code'    => in_array($stage, $stageCodes, true) ? $stage : '',
+      'add_flag_id'   => in_array($flag, $flagIds, true) ? $flag : 0,
+      'create_task'   => !empty($r['create_task']),
+      'task_due_days' => is_numeric($r['task_due_days'] ?? null) ? (int)min(max(0, (float)$r['task_due_days']), 365) : 1,
+    ];
+  }
+  return $rules;
+}
+
+/** The first rule whose status matches the PB result (case-insensitive), or null. */
+function leapcrm_rule_for_status(string $status, array $rules): ?array {
+  $s = strtolower(trim($status));
+  if ($s === '') return null;
+  foreach ($rules as $r) {
+    if (in_array($s, $r['statuses'] ?? [], true)) return $r;
+  }
+  return null;
+}
+
+/**
+ * Which contacts_map key (Leap job id) this call_done is about: the three-tier
+ * lookup from CRMS.md Phase 3 rule 2 (copied from agencyzoom_resolve_called_lead).
+ * Tier 3 calls PhoneBurner, so it's injectable for tests: $pbLookup($userId)
+ * returns the PB contact record or null. Returns [$jobId|null, $via].
+ */
+function leapcrm_resolve_called_job(array $state, array $payload, ?callable $pbLookup = null): array {
+  $contactsMap = is_array($state['contacts_map'] ?? null) ? $state['contacts_map'] : [];
+  $pick = function ($ecd) use ($contactsMap): ?string {
+    if (!is_array($ecd)) return null;
+    foreach ($ecd as $row) {
+      if (!is_array($row)) continue;
+      $name = strtolower(trim((string)($row['crm_name'] ?? '')));
+      if ($name !== '' && $name !== 'leapcrm') continue;
+      $id = trim((string)($row['crm_id'] ?? ''));
+      if ($id !== '' && isset($contactsMap[$id])) return $id;
+    }
+    return null;
+  };
+
+  foreach ([
+    $payload['external_crm'] ?? null,
+    $payload['external_crm_data'] ?? null,
+    $payload['contact']['external_crm'] ?? null,
+    $payload['contact']['external_crm_data'] ?? null,
+  ] as $ecd) {
+    $found = $pick($ecd);
+    if ($found !== null) return [$found, 'payload_ecd'];
+  }
+
+  $ext = trim((string)($payload['contact']['external_id'] ?? $payload['external_id'] ?? ''));
+  if ($ext !== '' && isset($contactsMap[$ext])) return [$ext, 'external_id'];
+
+  $pbUserId = trim((string)($payload['contact']['user_id'] ?? $payload['user_id'] ?? ''));
+  if ($pbUserId !== '' && $pbLookup !== null) {
+    $rec = $pbLookup($pbUserId);
+    if (is_array($rec)) {
+      $found = $pick($rec['external_crm_data'] ?? $rec['external_crm'] ?? null);
+      if ($found !== null) return [$found, 'pb_lookup'];
+    }
+  }
+  return [null, 'not_found'];
+}
