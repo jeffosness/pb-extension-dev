@@ -626,6 +626,64 @@ function clear_forth_tokens($client_id)
 }
 
 // -------------------------------------------------------------------------
+// Leap CRM token helpers (per client_id) — GH #292
+//
+// Leap (leaptodigital.com, formerly JobProgress) auth model: an admin
+// generates a long-lived bearer token in Leap under Settings > Developer and
+// pastes it into the extension. There is no OAuth, no refresh and no secret
+// exchange: the pasted token IS the access token, sent as
+// `Authorization: Bearer <token>` to https://api.jobprogress.com/api/v3/.
+// save_credentials.php validates it against Leap before saving, and records
+// the Leap company it belongs to:
+//   { api_key, company_id, created_at, saved_at }
+// -------------------------------------------------------------------------
+
+function leapcrm_token_path(string $client_id): string
+{
+    $dir = tokens_base_dir() . '/leapcrm';
+    ensure_dir_secure($dir);
+    return $dir . '/' . $client_id . '.json';
+}
+
+function save_leapcrm_tokens($client_id, array $tokens)
+{
+    $client_id = (string)$client_id;
+    $path = leapcrm_token_path($client_id);
+
+    $tokens['saved_at'] = date('c');
+    atomic_write_json($path, $tokens);
+    audit_token_event('write', 'leapcrm', $client_id, 'ok');
+}
+
+function load_leapcrm_tokens($client_id)
+{
+    $client_id = (string)$client_id;
+    $path = leapcrm_token_path($client_id);
+
+    if (!is_file($path)) {
+        audit_token_event('read', 'leapcrm', $client_id, 'missing');
+        return null;
+    }
+
+    $data = json_decode(@file_get_contents($path), true);
+    $result = is_array($data) ? $data : null;
+    audit_token_event('read', 'leapcrm', $client_id, $result ? 'ok' : 'error');
+    return $result;
+}
+
+function clear_leapcrm_tokens($client_id)
+{
+    $client_id = (string)$client_id;
+    $path = leapcrm_token_path($client_id);
+
+    $existed = is_file($path);
+    if ($existed) {
+        @unlink($path);
+    }
+    audit_token_event('delete', 'leapcrm', $client_id, $existed ? 'ok' : 'missing');
+}
+
+// -------------------------------------------------------------------------
 // AgencyZoom token helpers (per client_id)
 //
 // AgencyZoom has no OAuth app program. The rep types their AgencyZoom email +

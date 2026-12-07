@@ -121,6 +121,13 @@ function token_read_whitelist(): array
             // softphone_transcript adds the transcript.
             'softphone_auth_code', 'softphone_call_done', 'softphone_transcript',
         ],
+        // Leap CRM (L3, pasted bearer token, GH #292). save_credentials
+        // validates the key against Leap and stores it. Only the connect
+        // endpoints exist so far; add the launch endpoint and the call logger
+        // here in the PRs that create them.
+        'leapcrm' => [
+            'state', 'save_credentials', 'oauth_disconnect',
+        ],
     ];
 }
 
@@ -179,7 +186,7 @@ function compute_token_summary(): array
         'writes'      => 0,
         'deletes'     => 0,
         'errors'      => 0,
-        'by_prov'     => ['pb' => 0, 'hubspot' => 0, 'close' => 0, 'apollo' => 0, 'forth' => 0, 'agencyzoom' => 0],
+        'by_prov'     => ['pb' => 0, 'hubspot' => 0, 'close' => 0, 'apollo' => 0, 'forth' => 0, 'agencyzoom' => 0, 'leapcrm' => 0],
         'anomalies'   => [],
         'log_missing' => false,
         'audit_path'  => $audit_path,
