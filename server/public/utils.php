@@ -633,9 +633,9 @@ function clear_forth_tokens($client_id)
 // pastes it into the extension. There is no OAuth, no refresh and no secret
 // exchange: the pasted token IS the access token, sent as
 // `Authorization: Bearer <token>` to https://api.jobprogress.com/api/v3/.
-// save_credentials.php validates it against Leap before saving, and records
-// the Leap company it belongs to:
-//   { api_key, company_id, created_at, saved_at }
+// save_credentials.php checks its shape, validates it against Leap
+// (GET /workflow/stages) and saves:
+//   { api_key, created_at, saved_at }
 // -------------------------------------------------------------------------
 
 function leapcrm_token_path(string $client_id): string

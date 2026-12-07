@@ -4,7 +4,7 @@
 // Validates and saves a Leap CRM API key for this extension client_id
 // (GH #292). Same role as forth/save_credentials.php, but Leap uses ONE
 // long-lived bearer token, so there's nothing to exchange: we check it
-// against Leap, record the company it belongs to, and store it.
+// against Leap and store it.
 //
 // Accepts: { client_id, leapcrm_api_key }
 // Returns: { ok: true, leapcrm_ready: true }
@@ -19,21 +19,28 @@ $data      = json_input();
 $client_id = get_client_id_or_fail($data);
 rate_limit_or_fail($client_id, 30);
 
+$rawKey = $data['leapcrm_api_key'] ?? '';
+if (!is_string($rawKey)) {
+  api_error('Leap API key is required', 'bad_request', 400);
+}
 // Tolerate a pasted "Bearer " prefix and surrounding whitespace.
-$apiKey = trim((string)($data['leapcrm_api_key'] ?? ''));
-$apiKey = trim(preg_replace('/^Bearer\s+/i', '', $apiKey));
+$apiKey = trim(preg_replace('/^\s*Bearer\s+/i', '', $rawKey));
 
 if ($apiKey === '') {
   api_error('Leap API key is required', 'bad_request', 400);
 }
+// The key goes into an HTTP header: reject anything that isn't token-shaped
+// (whitespace, control characters, absurd length) before it reaches Leap.
+if (!leapcrm_api_key_shape_ok($apiKey)) {
+  api_error('That doesn\'t look like a Leap API key. Copy the whole key from Leap under Settings > Developer and paste it again.', 'bad_request', 400);
+}
 
 // On a bad key this api_error()s with Leap's own error text — nothing is saved.
-$companyId = leapcrm_validate_key_or_fail($client_id, $apiKey);
+leapcrm_validate_key_or_fail($client_id, $apiKey);
 
 save_leapcrm_tokens($client_id, [
   'api_key'    => $apiKey,
-  'company_id' => $companyId,
-  'created_at' => time(),
+  'created_at' => date('c'),
 ]);
 
 api_log('leapcrm_save_credentials.ok', [
