@@ -1,0 +1,33 @@
+{
+    "message": "Xxxxx xxxxx xxxxxxxxxxxx.",
+    "job_workflow": {
+        "id": 9999999,
+        "stage_code": "999999999",
+        "modified_by": 999999,
+        "stage_last_modified": "9999-99-99 99:99:99",
+        "created_at": "9999-99-99 99:99:99",
+        "updated_at": "9999-99-99 99:99:99",
+        "current_stage": {
+            "id": 999999,
+            "code": "999999999",
+            "workflow_id": 99999,
+            "name": "Xxxxxxxxxxx",
+            "locked": 9,
+            "position": 9,
+            "color": "xx-xxxxxx",
+            "options": [],
+            "resource_id": 999999999,
+            "send_customer_email": 9,
+            "send_push_notification": 9,
+            "send_web_notification": 9,
+            "create_tasks": 9,
+            "enable_stage_progression": 9,
+            "all_divisions_access": 9,
+            "workflow_stage_group_id": null,
+            "color_type": null,
+            "group_color": null
+        },
+        "last_stage_completed_date": null
+    },
+    "status": 999
+}

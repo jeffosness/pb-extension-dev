@@ -244,6 +244,16 @@ function leapcrm_flag_options(array $items): array {
   return $out;
 }
 
+/** Company-user items (from /company/users) → [{id, name}] for the task-assignee picker. Active users only. */
+function leapcrm_user_options(array $items): array {
+  $out = [];
+  foreach ($items as $u) {
+    if (!is_array($u) || empty($u['id']) || (isset($u['active']) && !$u['active'])) continue;
+    $out[] = ['id' => (int)$u['id'], 'name' => trim(((string)($u['first_name'] ?? '')) . ' ' . ((string)($u['last_name'] ?? '')))];
+  }
+  return $out;
+}
+
 /** Scalar members of a saved list, as strings (drops nested arrays/objects). */
 function leapcrm_scalar_list($v): array {
   if (!is_array($v)) return [];
@@ -303,6 +313,9 @@ function leapcrm_prefs_normalize($saved, array $stages, array $flags): array {
     'cooldown_value'      => $value,
     'cooldown_unit'       => $unit,
     'max_attempts'        => is_numeric($saved['max_attempts'] ?? null) ? (int)min(max(0, (float)$saved['max_attempts']), 1000) : 0,
+    // Leap user who gets follow-up tasks (0 = the customer's rep; Leap rejects
+    // that when the customer has no rep, so the settings screen asks for one).
+    'task_user_id'        => is_numeric($saved['task_user_id'] ?? null) ? max(0, (int)$saved['task_user_id']) : 0,
     'missing_stage_codes' => $missingStages,
     'missing_flag_ids'    => $missingFlags,
   ];

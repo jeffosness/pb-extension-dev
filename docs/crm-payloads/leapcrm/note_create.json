@@ -1,0 +1,11 @@
+{
+    "message": "Xxxx xxxxx xxxxxxxxxxxx.",
+    "data": {
+        "id": 99999999,
+        "stage_code": null,
+        "note": "XxxxxXxxxxx xxxx xx Xxxx Xxxxxx: Xx Xxxxxx\nXxx xxxxxxxxx, 9:…",
+        "created_at": "9999-99-99 99:99:99",
+        "updated_at": "9999-99-99 99:99:99"
+    },
+    "status": 999
+}

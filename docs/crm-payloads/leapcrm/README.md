@@ -20,6 +20,15 @@ The scrubber also masks enum-like strings, so the real values are listed here.
 | `jobs_list.json` | `GET /jobs?stages[]={code}&includes[]=customer.flags&includes[]=customer.phones&includes[]=address` | A "lead" is a **job**. Always returned **newest-created first**: `sort_by` / `sort_order` are ignored (tried `id`, `created_at`, `created_date`, `stage_last_modified`, asc). `limit` max 100; `meta.pagination` has `total`, `total_pages`. `customer.phones.data[]`: `label` is one of `cell`, `home`, `phone`, `office`, `fax`, `other`; `number` is 10 digits; `ext` is `""` or `null`. `address` is the **job** address: `state` / `country` are objects (`state.code` e.g. `SC`, `country.code` `US`) or `null`, and the street and city can be `""` with only `zip` set. |
 | `jobs_list_flagged.json` | same, for a job whose customer has flags | `customer.flags.data[]` lists the customer's flags inline (verified on a DNC-flagged customer). `flag_ids[]` on `/jobs` filters by **job** flags only, so customer-flag exclusion has to happen on our side. |
 
+**Writes** (captured 2026-12-07 on a dedicated test customer/job in the live account, with permission; all form-encoded `application/x-www-form-urlencoded`):
+
+| File | Endpoint | Notes |
+|---|---|---|
+| `note_create.json` | `POST /jobs/{jobId}/notes` with `note` | 200. Plain text; newlines kept. Shows in the job's notes (`job_notes.json`, `GET /jobs/{jobId}/notes`, newest first). Author is the API key's hidden user, so we put the PB rep's name in the text. |
+| `job_stage.json` | `POST /jobs/stage` with `job_id`, `stage` (the stage **code**) | 200, returns the job's new `current_stage`. Moving back works the same way. |
+| `task_create.json` | `POST /tasks` with `title, notes, job_id, due_date (Y-m-d), origin, users[]` | 200. **`assign_to_setting[]=customer_rep` is rejected with 412** "Please assign user to Customer Rep / Estimator / Company Crew / Sub Contractor as chosen." when the customer has no rep, so the integration asks for a Leap user to assign tasks to. `email_notification` / `message_notification` (0/1) control Leap's own alerts. |
+| `customer_put.json` | `PUT /customers/{id}` | 200, **but it replaces the whole record: every field not sent is blanked.** Verified: a PUT with only `first_name, last_name, phones, flag_ids[]` added the flag and **wiped the email, the note and the entire address**. That is why the integration never writes customer flags (a "Do Not Call" result is remembered on our side instead). Creating flags isn't possible either: `POST /flags` returns 404. |
+
 Not captured as files, but verified:
 - A bad key gets `401 {"message":"Unauthenticated."}`. Other errors look like
   `{"error":{"status_code":412,"message":"No records found!"}}`.

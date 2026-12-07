@@ -156,15 +156,19 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   // saving can't shift it).
   if (in_array('task', $todo, true)) {
     $due = leapcrm_task_due_date((string)($payload['start_time'] ?? ''), (int)($rule['task_due_days'] ?? 1));
-    [$tCode, $tJson, , $tInfo] = $send($apiKey, 'POST', 'tasks', [
-      'title'             => mb_substr('Follow up: ' . ($status !== '' ? $status : 'call'), 0, 100),
-      'notes'             => $note,
-      'job_id'            => $jobId,
-      'due_date'          => $due,
-      'origin'            => 'PhoneBurner',
-      // Leap assigns it to the customer's rep (no Leap user id needed).
-      'assign_to_setting' => ['customer_rep'],
-    ]);
+    $taskFields = [
+      'title'    => mb_substr('Follow up: ' . ($status !== '' ? $status : 'call'), 0, 100),
+      'notes'    => $note,
+      'job_id'   => $jobId,
+      'due_date' => $due,
+      'origin'   => 'PhoneBurner',
+    ];
+    // The Leap user picked in settings; otherwise the customer's rep. Verified
+    // live: Leap rejects customer_rep with 412 when the customer has no rep.
+    $taskUser = (int)($state['leapcrm_task_user_id'] ?? 0);
+    if ($taskUser > 0) $taskFields['users'] = [(string)$taskUser];
+    else $taskFields['assign_to_setting'] = ['customer_rep'];
+    [$tCode, $tJson, , $tInfo] = $send($apiKey, 'POST', 'tasks', $taskFields);
     if ($ok($tCode)) $done[] = 'task'; else $logFail('task', $tInfo, $tJson);
   }
 

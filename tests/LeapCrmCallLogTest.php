@@ -254,6 +254,7 @@ final class LeapCrmCallLogTest extends TestCase
             'crm_name'       => 'leapcrm',
             'contacts_map'   => ['99999999' => ['leap_customer_id' => '9400179', 'crm_name' => 'leapcrm']],
             'leapcrm_rules'  => $rules,
+            'leapcrm_task_user_id' => $GLOBALS['__leap_task_user'] ?? 0,
         ];
         $sent = [];
         $send = function (string $key, string $method, string $path, array $fields) use (&$sent, $codeFor) {
@@ -292,6 +293,22 @@ final class LeapCrmCallLogTest extends TestCase
         $this->assertSame(['job_id' => '99999999', 'stage' => '649809502'], $sent[1][2]);
         $this->assertSame('2026-12-08', $sent[2][2]['due_date']);
         $this->assertSame(['customer_rep'], $sent[2][2]['assign_to_setting']);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function tasks_go_to_the_chosen_leap_user_when_one_is_set(): void
+    {
+        // Verified live: assign_to_setting=customer_rep is rejected (412) when
+        // the customer has no rep, so a chosen user takes precedence.
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = [['statuses' => ['call back'], 'stage_code' => '', 'add_flag_id' => 0, 'create_task' => true, 'task_due_days' => 1]];
+        $GLOBALS['__leap_task_user'] = 105572;
+        [$sent] = $this->runLogger('Call Back', $rules, $owner);
+        unset($GLOBALS['__leap_task_user']);
+        $task = $sent[1][2];
+        $this->assertSame(['105572'], $task['users']);
+        $this->assertArrayNotHasKey('assign_to_setting', $task);
         $this->cleanup($owner);
     }
 

@@ -373,6 +373,7 @@ $sessionState = [
   // What each call result does in Leap, resolved now against the account's
   // stages and flags so the call logger needs no extra Leap calls.
   'leapcrm_rules'   => leapcrm_result_rules_normalize($saved['result_rules'] ?? null, $stages, $flags),
+  'leapcrm_task_user_id' => $prefs['task_user_id'],
 ];
 
 save_session_state($session_token, $sessionState);

@@ -1,0 +1,50 @@
+{
+    "message": "Xxxx Xxxxxxx xxxxxxxxxxxx.",
+    "data": {
+        "id": 9999999,
+        "title": "Xxxxxx xx: Xxxx Xxxx (XX XXXX, xxxx xx xxxxxx)",
+        "notes": "XxxxxXxxxxx xxxxxxxxxxx xxxx xxxx.",
+        "due_date": "9999-99-99",
+        "job_id": "9999999",
+        "customer_id": 9999999,
+        "completed": null,
+        "created_at": "9999-99-99 99:99:99",
+        "updated_at": "9999-99-99 99:99:99",
+        "notify_user_setting": [],
+        "assign_to_setting": [],
+        "send_as_message": null,
+        "is_high_priority_task": false,
+        "created_by": 999999,
+        "participants": {
+            "data": [
+                {
+                    "id": 999999,
+                    "first_name": "Xxxxx",
+                    "last_name": "Xxxxxxx",
+                    "email": "xxxxxxxx@xxxxxxxxxxxx.xxx",
+                    "company_id": 9999,
+                    "company": "Xxxxxxxx Xxxx xxx Xxxx",
+                    "admin_privilege": false,
+                    "group": {
+                        "id": 9,
+                        "name": "xxxxx"
+                    },
+                    "added_date": "9999-99-99 99:99:99",
+                    "profile_pic": null,
+                    "active": true,
+                    "company_name": "",
+                    "color": "#999999",
+                    "role": [
+                        {
+                            "name": "xxxx-xxxxx"
+                        }
+                    ]
+                }
+            ]
+        },
+        "notify_users": {
+            "data": []
+        }
+    },
+    "status": 999
+}

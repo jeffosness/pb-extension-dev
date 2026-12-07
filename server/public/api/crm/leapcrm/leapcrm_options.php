@@ -12,7 +12,7 @@
 // launch refuses until they do).
 //
 // Accepts: { client_id }
-// Returns: { ok, stages: [...], flags: [...], prefs: {...} }
+// Returns: { ok, stages: [...], flags: [...], users: [...], prefs: {...} }
 //
 // IMPORTANT: Extension-facing endpoint => return FLAT keys. Use api_ok_flat().
 
@@ -35,6 +35,7 @@ $t0 = microtime(true);
 $lists = [
   'stages' => leapcrm_api_get_all($apiKey, 'workflow/stages'),
   'flags'  => leapcrm_api_get_all($apiKey, 'flags?flag_for=customer'),
+  'users'  => leapcrm_api_get_all($apiKey, 'company/users'),
 ];
 $ms = (int) round((microtime(true) - $t0) * 1000);
 
@@ -65,11 +66,17 @@ foreach ($lists as $what => [$code, $items, $json, $info]) {
 
 $stages = leapcrm_stage_options($lists['stages'][1]);
 $flags  = leapcrm_flag_options($lists['flags'][1]);
+$users  = leapcrm_user_options($lists['users'][1]);
 
 $member_user_id = resolve_member_user_id_for_client($client_id);
 $settings = $member_user_id ? load_user_settings($member_user_id) : null;
 $saved    = is_array($settings) ? ($settings['crm_preferences']['leapcrm'] ?? []) : [];
 $prefs    = leapcrm_prefs_normalize($saved, $stages, $flags);
+if ($prefs['task_user_id'] && !in_array($prefs['task_user_id'], array_column($users, 'id'), true)) {
+  $prefs['task_user_missing'] = true;   // saved assignee left the company
+}
+// What each call result does, with defaults filled in, for the settings screen.
+$prefs['result_rules'] = leapcrm_result_rules_normalize($saved['result_rules'] ?? null, $stages, $flags);
 
 api_log('leapcrm_options.ok', [
   'client_id_hash' => $cidHash,
@@ -82,5 +89,6 @@ api_log('leapcrm_options.ok', [
 api_ok_flat([
   'stages' => $stages,
   'flags'  => $flags,
+  'users'  => $users,
   'prefs'  => $prefs,
 ]);

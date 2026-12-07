@@ -1,0 +1,29 @@
+{
+    "message": "Xxxxxxxx / Xxxxxxxx xxxxxxx xxxxxxxxxxxx.",
+    "customer": {
+        "id": 9999999,
+        "company_name": "",
+        "first_name": "Xxxxxx",
+        "last_name": "Xxxxxx (XX XXXX)",
+        "email": "",
+        "additional_emails": [],
+        "referred_by_type": "",
+        "referred_by_id": "",
+        "referred_by_note": "",
+        "call_required": false,
+        "appointment_required": false,
+        "note": "",
+        "is_commercial": "",
+        "created_at": "9999-99-99 99:99:99",
+        "updated_at": "9999-99-99 99:99:99",
+        "deleted_at": null,
+        "management_company": "",
+        "property_name": "",
+        "canvasser_type": "",
+        "canvasser": "",
+        "call_center_rep_type": "",
+        "call_center_rep": "",
+        "referred_by_customer_id": null
+    },
+    "status": 999
+}
