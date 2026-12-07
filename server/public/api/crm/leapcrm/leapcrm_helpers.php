@@ -514,62 +514,83 @@ function leapcrm_calls_load(string $owner): ?array {
 
 /**
  * Record one call to a customer in this user's call history (the cooldown and
- * attempts cap read it at launch), once per PhoneBurner call id.
+ * attempts cap read it at launch), counting each PhoneBurner call id once.
  *
- * Returns:
- *   'recorded'  — counted
- *   'duplicate' — this call id was already recorded (a webhook retry or
- *                 replay): the caller must skip ALL writes for it, so a
- *                 repeat can't add notes/tasks or push someone over the cap
- *   'error'     — not written. Includes a history file that exists but can't
- *                 be read or parsed: it is left untouched (overwriting it would
- *                 erase everyone's call times and silently switch the cooldown
- *                 off; the next launch refuses until it's fixed).
+ * Returns ['status' => ..., 'done' => string[]]:
+ *   'recorded' — counted now; 'done' is []
+ *   'repeat'   — this call id was already counted (webhook retry or replay):
+ *                not counted again; 'done' lists the Leap writes that already
+ *                succeeded for it, so the caller retries only what failed
+ *                (a temporary Leap outage doesn't lose the note for good)
+ *   'error'    — not written. Includes a history file that exists but can't
+ *                be read or parsed: it is left untouched (overwriting it would
+ *                erase everyone's call times and silently switch the cooldown
+ *                off; the next launch refuses until it's fixed).
  *
- * Locked read-modify-write so two calls finishing at once can't lose an
- * attempt. Customers untouched for 180 days are pruned; the last 500 call ids
- * are kept for de-duplication.
+ * Locked read-modify-write. Customers untouched for 180 days are pruned
+ * (except DNC-marked ones); the last 500 call ids are kept.
  */
-function leapcrm_calls_record(string $owner, string $customerId, string $callId, int $now, bool $dnc = false): string {
-  if ($customerId === '' || !preg_match('/^[0-9A-Za-z_-]+$/', $customerId)) return 'error';
-  $path = leapcrm_calls_path($owner);
-  $lock = @fopen($path . '.lock', 'c');
-  if ($lock === false || !@flock($lock, LOCK_EX)) {
-    if ($lock !== false) fclose($lock);
-    return 'error';
-  }
-  @chmod($path . '.lock', 0600);
-  try {
-    $customers = [];
-    $callIds   = [];
-    if (is_file($path)) {
-      $raw  = @file_get_contents($path);
-      $data = $raw === false ? null : json_decode($raw, true);
-      if (!is_array($data) || !is_array($data['customers'] ?? null)) return 'error';
-      $customers = $data['customers'];
-      $callIds   = is_array($data['call_ids'] ?? null) ? array_values(array_filter($data['call_ids'], 'is_scalar')) : [];
+function leapcrm_calls_record(string $owner, string $customerId, string $callId, int $now, bool $dnc = false): array {
+  $err = ['status' => 'error', 'done' => []];
+  if ($customerId === '' || !preg_match('/^[0-9A-Za-z_-]+$/', $customerId)) return $err;
+  return leapcrm_calls_update($owner, function (array &$customers, array &$calls) use ($customerId, $callId, $now, $dnc) {
+    if ($callId !== '' && isset($calls[$callId])) {
+      return ['status' => 'repeat', 'done' => array_values(array_filter((array)$calls[$callId], 'is_string'))];
     }
-
-    if ($callId !== '' && in_array($callId, array_map('strval', $callIds), true)) return 'duplicate';
-
     $prev = is_array($customers[$customerId] ?? null) ? $customers[$customerId] : [];
     $row  = ['last' => $now, 'n' => (int)($prev['n'] ?? 0) + 1];
     // A "Do Not Call" result marks the customer so this user's launches skip
     // them from now on (until flags can be written to Leap itself). Sticky.
     if ($dnc || !empty($prev['dnc'])) $row['dnc'] = true;
     $customers[$customerId] = $row;
-
     $cutoff = $now - 180 * 86400;
     $customers = array_filter($customers, fn($c) => is_array($c) && (!empty($c['dnc']) || (int)($c['last'] ?? 0) >= $cutoff));
-    if ($callId !== '') {
-      $callIds[] = $callId;
-      $callIds = array_slice($callIds, -500);
-    }
+    if ($callId !== '') $calls[$callId] = [];
+    return ['status' => 'recorded', 'done' => []];
+  }, $now) ?? $err;
+}
 
-    atomic_write_json($path, ['customers' => $customers, 'call_ids' => $callIds, 'updated_at' => date('c', $now)]);
-    return 'recorded';
+/**
+ * Remember which Leap writes succeeded for a call ('note', 'stage', 'task'),
+ * so a repeat of the same call only retries the ones that didn't.
+ */
+function leapcrm_calls_mark_done(string $owner, string $callId, array $ops, int $now): bool {
+  if ($callId === '' || !$ops) return true;
+  return leapcrm_calls_update($owner, function (array &$customers, array &$calls) use ($callId, $ops) {
+    $calls[$callId] = array_values(array_unique(array_merge((array)($calls[$callId] ?? []), $ops)));
+    return true;
+  }, $now) !== null;
+}
+
+/**
+ * Locked read-modify-write of a user's history file. $fn(&$customers, &$calls)
+ * returns the result. Returns null (and writes nothing) if the file can't be
+ * locked, read or parsed.
+ */
+function leapcrm_calls_update(string $owner, callable $fn, int $now) {
+  $path = leapcrm_calls_path($owner);
+  $lock = @fopen($path . '.lock', 'c');
+  if ($lock === false || !@flock($lock, LOCK_EX)) {
+    if ($lock !== false) fclose($lock);
+    return null;
+  }
+  @chmod($path . '.lock', 0600);
+  try {
+    $customers = [];
+    $calls     = [];
+    if (is_file($path)) {
+      $raw  = @file_get_contents($path);
+      $data = $raw === false ? null : json_decode($raw, true);
+      if (!is_array($data) || !is_array($data['customers'] ?? null)) return null;
+      $customers = $data['customers'];
+      $calls     = is_array($data['calls'] ?? null) ? $data['calls'] : [];
+    }
+    $result = $fn($customers, $calls);
+    $calls = array_slice($calls, -500, null, true);
+    atomic_write_json($path, ['customers' => $customers, 'calls' => $calls, 'updated_at' => date('c', $now)]);
+    return $result;
   } catch (\Throwable $e) {
-    return 'error';
+    return null;
   } finally {
     @flock($lock, LOCK_UN);
     fclose($lock);
@@ -699,6 +720,19 @@ function leapcrm_result_rules_normalize($saved, array $stages, array $flags): ar
     ];
   }
   return $rules;
+}
+
+/**
+ * Task due date: N calendar days after the date in PB's start_time (the rep's
+ * local time, "Y-m-d H:i:s"). Calendar arithmetic, so daylight saving can't
+ * move it. Falls back to the server's today when start_time is missing.
+ */
+function leapcrm_task_due_date(string $startTime, int $days): string {
+  $d = DateTimeImmutable::createFromFormat('!Y-m-d', substr($startTime, 0, 10), new DateTimeZone('UTC'));
+  if (!$d || $d->format('Y-m-d') !== substr($startTime, 0, 10)) {
+    $d = new DateTimeImmutable('today', new DateTimeZone('UTC'));
+  }
+  return $d->modify('+' . max(0, $days) . ' days')->format('Y-m-d');
 }
 
 /** True when a PB result means "do not call" (same variants PB's own stats use). */

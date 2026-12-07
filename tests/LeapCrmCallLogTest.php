@@ -174,9 +174,9 @@ final class LeapCrmCallLogTest extends TestCase
     {
         $owner = 'mtest' . bin2hex(random_bytes(4));
         $this->assertSame([], leapcrm_calls_load($owner));
-        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '111', 1_000_000));
-        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '112', 1_000_500));
-        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400170', '113', 1_000_600));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '111', 1_000_000)['status']);
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '112', 1_000_500)['status']);
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400170', '113', 1_000_600)['status']);
         $h = leapcrm_calls_load($owner);
         $this->assertSame(['last' => 1_000_500, 'n' => 2], $h['9400179']);
         $this->assertSame(1, $h['9400170']['n']);
@@ -189,8 +189,8 @@ final class LeapCrmCallLogTest extends TestCase
         // Review finding (PR #297): a webhook retry or replay must not add
         // notes/tasks again or push someone over the attempts cap.
         $owner = 'mtest' . bin2hex(random_bytes(4));
-        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '555', 1_000_000));
-        $this->assertSame('duplicate', leapcrm_calls_record($owner, '9400179', '555', 1_000_100));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '9400179', '555', 1_000_000)['status']);
+        $this->assertSame('repeat', leapcrm_calls_record($owner, '9400179', '555', 1_000_100)['status']);
         $this->assertSame(1, leapcrm_calls_load($owner)['9400179']['n']);
         $this->cleanup($owner);
     }
@@ -199,11 +199,11 @@ final class LeapCrmCallLogTest extends TestCase
     public function old_entries_are_pruned_and_bad_ids_refused(): void
     {
         $owner = 'mtest' . bin2hex(random_bytes(4));
-        $this->assertSame('recorded', leapcrm_calls_record($owner, '1', 'a', 1_000_000));
-        $this->assertSame('recorded', leapcrm_calls_record($owner, '2', 'b', 1_000_000 + 181 * 86400));
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '1', 'a', 1_000_000)['status']);
+        $this->assertSame('recorded', leapcrm_calls_record($owner, '2', 'b', 1_000_000 + 181 * 86400)['status']);
         $this->assertSame(['2'], array_map('strval', array_keys(leapcrm_calls_load($owner))));
-        $this->assertSame('error', leapcrm_calls_record($owner, '../x', 'c', 1));
-        $this->assertSame('error', leapcrm_calls_record($owner, '', 'd', 1));
+        $this->assertSame('error', leapcrm_calls_record($owner, '../x', 'c', 1)['status']);
+        $this->assertSame('error', leapcrm_calls_record($owner, '', 'd', 1)['status']);
         $this->cleanup($owner);
     }
 
@@ -215,7 +215,7 @@ final class LeapCrmCallLogTest extends TestCase
         $owner = 'mtest' . bin2hex(random_bytes(4));
         file_put_contents(leapcrm_calls_path($owner), '{not json');
         $this->assertNull(leapcrm_calls_load($owner));
-        $this->assertSame('error', leapcrm_calls_record($owner, '5', 'x', 1_000_000));
+        $this->assertSame('error', leapcrm_calls_record($owner, '5', 'x', 1_000_000)['status']);
         $this->assertSame('{not json', file_get_contents(leapcrm_calls_path($owner)));
         $this->cleanup($owner);
     }
@@ -237,7 +237,7 @@ final class LeapCrmCallLogTest extends TestCase
     // ------------------------------------------------------------------------
 
     /** Run the logger once; returns [requests sent to Leap, events logged]. */
-    private function runLogger(string $status, array $rules, string $owner, array $payloadOverrides = []): array
+    private function runLogger(string $status, array $rules, string $owner, array $payloadOverrides = [], ?callable $codeFor = null): array
     {
         $GLOBALS['__leap_test_events'] = [];
         if (!function_exists('api_log')) {
@@ -256,9 +256,10 @@ final class LeapCrmCallLogTest extends TestCase
             'leapcrm_rules'  => $rules,
         ];
         $sent = [];
-        $send = function (string $key, string $method, string $path, array $fields) use (&$sent) {
+        $send = function (string $key, string $method, string $path, array $fields) use (&$sent, $codeFor) {
             $sent[] = [$method, $path, $fields];
-            return [200, ['data' => ['id' => 1]], '{}', ['http_code' => 200, 'raw_body' => '{}']];
+            $code = $codeFor ? $codeFor($path) : 200;
+            return [$code, ['data' => ['id' => 1]], '{}', ['http_code' => $code, 'raw_body' => '{}']];
         };
         leapcrm_log_call($state, $payload, ['duration' => 245, 'call_id' => $payload['call_id']], $status, $send);
         clear_leapcrm_tokens($clientId);
@@ -323,6 +324,35 @@ final class LeapCrmCallLogTest extends TestCase
         $this->assertSame([], $state['selected']);
         $this->assertSame(1, $state['counts']['marked_dnc']);
         $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function a_repeat_retries_only_the_writes_that_failed(): void
+    {
+        // Codex re-review (PR #297): a temporary Leap failure must not lose
+        // the note for good, and a write that worked must not be repeated.
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = [['statuses' => ['call back'], 'stage_code' => '', 'add_flag_id' => 0, 'create_task' => true, 'task_due_days' => 1]];
+        // First delivery: note fails (500), task succeeds.
+        [$sent1] = $this->runLogger('Call Back', $rules, $owner, [], fn(string $path) => $path === 'tasks' ? 200 : 500);
+        $this->assertSame(['jobs/99999999/notes', 'tasks'], array_column($sent1, 1));
+        // PB resends the same call: only the note is retried; not counted again.
+        [$sent2] = $this->runLogger('Call Back', $rules, $owner);
+        $this->assertSame(['jobs/99999999/notes'], array_column($sent2, 1));
+        $this->assertSame(1, leapcrm_calls_load($owner)['9400179']['n']);
+        // A third delivery has nothing left to do.
+        [$sent3] = $this->runLogger('Call Back', $rules, $owner);
+        $this->assertSame([], $sent3);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function due_dates_are_calendar_days_across_daylight_saving(): void
+    {
+        $this->assertSame('2026-11-02', leapcrm_task_due_date('2026-11-01 00:30:00', 1));
+        $this->assertSame('2026-03-08', leapcrm_task_due_date('2026-03-07 23:30:00', 1));
+        $this->assertSame('2026-12-07', leapcrm_task_due_date('2026-12-07 21:30:00', 0));
+        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}$/', leapcrm_task_due_date('garbage', 1));
     }
 
     private function cleanup(string $owner): void

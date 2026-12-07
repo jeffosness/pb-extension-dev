@@ -75,17 +75,18 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   // 1. Call history (before anything that talks to Leap)
   // ---------------------------------------------------------------------------
   $owner = leapcrm_calls_owner($state['member_user_id'] ?? null, $clientId);
+  $callKey = (string)($callId ?? '');
   try {
-    $history = leapcrm_calls_record($owner, $customerId, (string)($callId ?? ''), time(), leapcrm_status_is_dnc($status));
+    $history = leapcrm_calls_record($owner, $customerId, $callKey, time(), leapcrm_status_is_dnc($status));
   } catch (\Throwable $e) {
-    $history = 'error';   // never lose the note over a history problem
+    $history = ['status' => 'error', 'done' => []];   // never lose the note over a history problem
   }
-  if ($history === 'duplicate') {
-    api_log('leapcrm_call_log.skip', ['client_id_hash' => $cidHash, 'reason' => 'duplicate_call', 'call_id' => $callId]);
-    return;
-  }
-  $recorded = $history === 'recorded';
-  if (!$recorded) {
+  // A repeat of a call we already handled: don't count it again, and only
+  // retry the Leap writes that didn't succeed the first time.
+  $isRepeat    = $history['status'] === 'repeat';
+  $alreadyDone = $history['done'];
+  $recorded    = $history['status'] === 'recorded';
+  if (!$recorded && !$isRepeat) {
     api_log('leapcrm_call_log.history_error', [
       'client_id_hash' => $cidHash,
       'call_id'        => $callId,
@@ -117,22 +118,32 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   $ok = fn(int $code) => $code >= 200 && $code < 300;
 
   // ---------------------------------------------------------------------------
-  // 2. Note on the job
-  // ---------------------------------------------------------------------------
-  $duration = (int)($lastCall['duration'] ?? ($payload['duration'] ?? 0));
-  $note = leapcrm_call_note($payload, $status, $duration);
-  [$nCode, $nJson, , $nInfo] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $note]);
-  $noteOk = $ok($nCode);
-  if (!$noteOk) $logFail('note', $nInfo, $nJson);
-
-  // ---------------------------------------------------------------------------
-  // 3. The user's rule for this result
+  // What to write: the note, plus the user's rule for this result (resolved at
+  // launch and stored in the session). On a repeat, only what didn't succeed.
   // ---------------------------------------------------------------------------
   $rules = is_array($state['leapcrm_rules'] ?? null) ? $state['leapcrm_rules'] : [];
   $rule  = leapcrm_rule_for_status($status, $rules);
-  $done  = [];
+  $todo  = ['note'];
+  if ($rule !== null && ($rule['stage_code'] ?? '') !== '') $todo[] = 'stage';
+  if ($rule !== null && !empty($rule['create_task']))      $todo[] = 'task';
+  $todo = array_values(array_diff($todo, $alreadyDone));
+  if ($isRepeat && !$todo) {
+    api_log('leapcrm_call_log.skip', ['client_id_hash' => $cidHash, 'reason' => 'duplicate_call', 'call_id' => $callId]);
+    return;
+  }
 
-  if ($rule !== null && ($rule['stage_code'] ?? '') !== '') {
+  $duration = (int)($lastCall['duration'] ?? ($payload['duration'] ?? 0));
+  $note = leapcrm_call_note($payload, $status, $duration);
+  $done = [];
+
+  // 2. Note on the job
+  if (in_array('note', $todo, true)) {
+    [$nCode, $nJson, , $nInfo] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $note]);
+    if ($ok($nCode)) $done[] = 'note'; else $logFail('note', $nInfo, $nJson);
+  }
+
+  // 3. Stage move
+  if (in_array('stage', $todo, true)) {
     [$sCode, $sJson, , $sInfo] = $send($apiKey, 'POST', 'jobs/stage', [
       'job_id' => $jobId,
       'stage'  => $rule['stage_code'],
@@ -140,12 +151,11 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     if ($ok($sCode)) $done[] = 'stage'; else $logFail('stage', $sInfo, $sJson);
   }
 
-  if ($rule !== null && !empty($rule['create_task'])) {
-    // Due date counted from the rep's own local date (PB's start_time is the
-    // rep's local time), not UTC, so an evening call isn't due a day late.
-    $base = DateTime::createFromFormat('Y-m-d H:i:s', (string)($payload['start_time'] ?? ''));
-    $baseTs = $base ? $base->getTimestamp() : time();
-    $due = date('Y-m-d', $baseTs + 86400 * (int)($rule['task_due_days'] ?? 1));
+  // 4. Follow-up task, due N calendar days after the rep's own local date
+  // (PB's start_time is the rep's local time; calendar math, so daylight
+  // saving can't shift it).
+  if (in_array('task', $todo, true)) {
+    $due = leapcrm_task_due_date((string)($payload['start_time'] ?? ''), (int)($rule['task_due_days'] ?? 1));
     [$tCode, $tJson, , $tInfo] = $send($apiKey, 'POST', 'tasks', [
       'title'             => mb_substr('Follow up: ' . ($status !== '' ? $status : 'call'), 0, 100),
       'notes'             => $note,
@@ -158,6 +168,10 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     if ($ok($tCode)) $done[] = 'task'; else $logFail('task', $tInfo, $tJson);
   }
 
+  if ($done && $callKey !== '') {
+    try { leapcrm_calls_mark_done($owner, $callKey, $done, time()); } catch (\Throwable $e) { /* logged below via done[] */ }
+  }
+
   if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) {
     api_log('leapcrm_call_log.flag_skipped', ['client_id_hash' => $cidHash, 'call_id' => $callId, 'reason' => 'not_supported_yet']);
   }
@@ -166,9 +180,11 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     'client_id_hash' => $cidHash,
     'call_id'        => $callId,
     'via'            => $via,
-    'history'        => $recorded,
-    'note'           => $noteOk,
+    'history'        => $history['status'],
+    'repeat'         => $isRepeat,
+    'note'           => in_array('note', $done, true) || in_array('note', $alreadyDone, true),
     'rule'           => $rule !== null,
     'done'           => $done,
+    'failed'         => array_values(array_diff($todo, $done)),
   ]);
 }
