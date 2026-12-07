@@ -685,7 +685,20 @@ let HS_STATE = { connected: false, portalId: null, hasTaskScope: false };
 let CLOSE_STATE = { connected: false };
 let APOLLO_STATE = { connected: false };
 let FORTH_STATE = { connected: false };
-let LEAPCRM_STATE = { connected: false, options: null, optionsError: null, previewed: false, dialFilled: false };
+let LEAPCRM_STATE = { connected: false, options: null, optionsError: null, previewed: false, dialFilled: false, settingsRendered: false, settingsLoaded: false };
+
+// Forget everything shown for the current Leap account (after connecting or
+// disconnecting), so a different account's stages/flags/settings are loaded
+// fresh and a stale preview can't land.
+function leapcrmResetUi() {
+  LEAPCRM_STATE.options = null;
+  LEAPCRM_STATE.optionsError = null;
+  LEAPCRM_STATE.previewed = false;
+  LEAPCRM_STATE.dialFilled = false;
+  LEAPCRM_STATE.settingsRendered = false;
+  LEAPCRM_STATE.settingsLoaded = false;
+  if (typeof LEAPCRM_PREVIEW_SEQ !== "undefined") LEAPCRM_PREVIEW_SEQ++;
+}
 let AGENCYZOOM_STATE = { connected: false, needsReconnect: false };
 
 // Resolved once at popup init (getEnvOverride) so the gates below are sync.
@@ -2141,7 +2154,7 @@ async function saveLeapcrmKey() {
 
   if (keyEl) keyEl.value = "";
   LEAPCRM_STATE.connected = true;
-  LEAPCRM_STATE.options = null;
+  leapcrmResetUi();
   if (status) status.textContent = "Connected ✔";
   if (btn) btn.disabled = false;
 
@@ -2173,7 +2186,7 @@ async function disconnectLeapcrm() {
   }
 
   LEAPCRM_STATE.connected = false;
-  LEAPCRM_STATE.options = null;
+  leapcrmResetUi();
   if (btn) btn.disabled = false;
   applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
   activateTab("dial");
@@ -2181,8 +2194,21 @@ async function disconnectLeapcrm() {
 
 // Stages, flags, users and this user's saved settings (with defaults), from
 // the server. Cached for the life of the popup.
+// The dial and settings cards both ask at once while the popup opens; share
+// one request (each costs several reads of the customer's Leap rate budget).
+let LEAPCRM_OPTIONS_INFLIGHT = null;
 async function loadLeapcrmOptions(force = false) {
   if (LEAPCRM_STATE.options && !force) return LEAPCRM_STATE.options;
+  if (LEAPCRM_OPTIONS_INFLIGHT) return LEAPCRM_OPTIONS_INFLIGHT;
+  LEAPCRM_OPTIONS_INFLIGHT = fetchLeapcrmOptions();
+  try {
+    return await LEAPCRM_OPTIONS_INFLIGHT;
+  } finally {
+    LEAPCRM_OPTIONS_INFLIGHT = null;
+  }
+}
+
+async function fetchLeapcrmOptions() {
   const resp = await hsPost("crm/leapcrm/leapcrm_options.php");
   if (!resp || resp.ok !== true) {
     LEAPCRM_STATE.optionsError = getErrorMessage(resp, "Could not load your Leap settings.");
@@ -2357,7 +2383,8 @@ function leapcrmRuleRow(rule, stages) {
   status.type = "text";
   status.className = "leapcrm-rule-status";
   status.placeholder = "PhoneBurner result, e.g. Set Appointment";
-  status.value = rule.status || "";
+  // Several names for the same result can be listed, separated by commas.
+  status.value = (rule.statuses || []).join(", ");
 
   const stageSel = document.createElement("select");
   stageSel.className = "leapcrm-rule-stage mt-4";
@@ -2395,9 +2422,15 @@ async function renderLeapcrmSettings(force = false) {
   if (LEAPCRM_STATE.settingsRendered && !force) return;
   LEAPCRM_STATE.settingsRendered = true;
   const statusEl = $("leapcrm-settings-status");
-  const opts = await loadLeapcrmOptions();
+  const saveBtn = $("leapcrm-save-settings");
+  // Never let Save run on a form that didn't load: it would save empty values
+  // and silently switch off DNC exclusion, the cooldown and the rules.
+  LEAPCRM_STATE.settingsLoaded = false;
+  if (saveBtn) saveBtn.disabled = true;
+  const opts = await loadLeapcrmOptions(force);
   if (!opts) {
-    if (statusEl) statusEl.textContent = LEAPCRM_STATE.optionsError || "Could not load your Leap settings.";
+    if (statusEl) statusEl.textContent = (LEAPCRM_STATE.optionsError || "Could not load your Leap settings.") + " Reopen this popup to try again.";
+    LEAPCRM_STATE.settingsRendered = false;   // allow a retry
     return;
   }
   const p = opts.prefs || {};
@@ -2448,13 +2481,15 @@ async function renderLeapcrmSettings(force = false) {
     rulesBox.textContent = "";
     for (const r of p.result_rules || []) {
       rulesBox.appendChild(leapcrmRuleRow({
-        status: (r.statuses || [])[0] || "",
+        statuses: r.statuses || [],
         stage_code: r.stage_code || "",
         create_task: !!r.create_task,
         task_due_days: r.task_due_days ?? 1,
       }, opts.stages));
     }
   }
+  LEAPCRM_STATE.settingsLoaded = true;
+  if (saveBtn) saveBtn.disabled = false;
 }
 
 function leapcrmAddRule() {
@@ -2465,17 +2500,22 @@ function leapcrmAddRule() {
 async function saveLeapcrmSettings() {
   const btn = $("leapcrm-save-settings");
   const status = $("leapcrm-settings-save-status");
+  if (!LEAPCRM_STATE.settingsLoaded) {
+    if (status) status.textContent = "Your Leap settings haven't loaded yet, so nothing was saved.";
+    return;
+  }
 
   const exclude = Array.from(document.querySelectorAll(".leapcrm-exclude-flag"))
     .filter((cb) => cb.checked).map((cb) => Number(cb.value));
   const rules = Array.from(document.querySelectorAll("#leapcrm-rules .leapcrm-rule"))
     .map((row) => ({
-      status: (row.querySelector(".leapcrm-rule-status")?.value || "").trim(),
+      statuses: (row.querySelector(".leapcrm-rule-status")?.value || "")
+        .split(",").map((s) => s.trim()).filter(Boolean),
       stage_code: row.querySelector(".leapcrm-rule-stage")?.value || "",
       create_task: !!row.querySelector(".leapcrm-rule-task")?.checked,
       task_due_days: Number(row.querySelector(".leapcrm-rule-days")?.value || 1),
     }))
-    .filter((r) => r.status !== "");
+    .filter((r) => r.statuses.length > 0);
 
   const preferences = {
     exclude_flag_ids: exclude,
@@ -2501,8 +2541,11 @@ async function saveLeapcrmSettings() {
     return;
   }
   if (status) status.textContent = "Saved ✔";
-  LEAPCRM_STATE.options = null;
+  // Reload from the server so what's shown is what was saved; the dial card
+  // re-reads the new defaults too.
+  leapcrmResetUi();
   await renderLeapcrmSettings(true);
+  refreshLeapcrmDialUi();
 }
 
 // ---------------------------

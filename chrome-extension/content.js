@@ -1160,6 +1160,8 @@ function hashRoutingCrmFor(hostname) {
   for (var i = 0; i < CRM_REGISTRY.length; i++) {
     var crm = CRM_REGISTRY[i];
     if (!crm.hashRouting) continue;
+    // Same gate as detectCrmContext: devOnly providers don't exist outside dev.
+    if (crm.devOnly && CURRENT_ENV !== "dev") continue;
     var matches = Array.isArray(crm.hostMatch) ? crm.hostMatch : [crm.hostMatch];
     for (var j = 0; j < matches.length; j++) {
       if (matches[j] && host.indexOf(matches[j]) !== -1) return crm;
