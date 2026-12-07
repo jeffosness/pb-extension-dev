@@ -18,6 +18,10 @@ require_once __DIR__ . '/leapcrm_helpers.php';
 $data      = json_input();
 $client_id = get_client_id_or_fail($data);
 rate_limit_or_fail($client_id, 30);
+// client_id is caller-chosen, so also limit per IP: otherwise rotating
+// client_ids turns this endpoint into an unlimited key-checking oracle against
+// Leap, sent from our server (same rule as the other credential saves, #296).
+rate_limit_or_fail(rate_limit_ip_key(), 20);
 
 $rawKey = $data['leapcrm_api_key'] ?? '';
 if (!is_string($rawKey)) {
