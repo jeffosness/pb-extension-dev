@@ -41,7 +41,7 @@ function token_read_whitelist(): array
             'dialsession_from_scan', 'pb_dialsession_selection',
             'pb_dialsession_from_list', 'pb_dialsession_from_tasks',
             'hs_call_logger', 'close_call_logger', 'apollo_call_logger',
-            'forth_call_logger',
+            'forth_call_logger', 'leapcrm_call_logger',
             // Leap CRM stage launch (GH #292) reads the PAT to create the session.
             'pb_dialsession_from_stage',
             'call_done', 'contact_displayed', 'refresh_sse_code',
@@ -126,10 +126,13 @@ function token_read_whitelist(): array
         // Leap CRM (L3, pasted bearer token, GH #292). save_credentials
         // validates the key against Leap and stores it; leapcrm_options loads
         // stages/flags for the settings screen; pb_dialsession_from_stage
-        // builds the session. Add the call logger here in the PR that creates it.
+        // builds the session. leapcrm_call_logger runs inside call_done (so
+        // its reads are audited as 'call_done'; the logger name is listed for
+        // parity with forth/close and in case it's ever invoked directly).
         'leapcrm' => [
             'state', 'save_credentials', 'oauth_disconnect',
             'leapcrm_options', 'pb_dialsession_from_stage',
+            'call_done', 'leapcrm_call_logger',
         ],
     ];
 }

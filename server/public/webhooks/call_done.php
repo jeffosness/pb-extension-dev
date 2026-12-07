@@ -299,4 +299,13 @@ if ($crmName === 'agencyzoom') {
     }
 }
 
+if ($crmName === 'leapcrm') {
+    try {
+        require_once __DIR__ . '/../api/crm/leapcrm/leapcrm_call_logger.php';
+        leapcrm_log_call($state, $payload, $lastCall, $status);
+    } catch (\Throwable $e) {
+        api_log('leapcrm_call_log.error', ['message' => $e->getMessage()]);
+    }
+}
+
 echo 'OK';
