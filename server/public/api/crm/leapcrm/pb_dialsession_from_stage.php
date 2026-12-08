@@ -409,6 +409,8 @@ $sessionState = [
   // stages and flags so the call logger needs no extra Leap calls.
   'leapcrm_rules'   => leapcrm_result_rules_normalize($saved['result_rules'] ?? null, $stages, $flags),
   'leapcrm_task_user_id' => $prefs['task_user_id'],
+  // Flag names, for the "please add it by hand" note if a flag write fails.
+  'leapcrm_flag_titles'  => array_column($flags, 'title', 'id'),
 ];
 
 save_session_state($session_token, $sessionState);

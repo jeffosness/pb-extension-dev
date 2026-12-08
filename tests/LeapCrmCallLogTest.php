@@ -125,12 +125,14 @@ final class LeapCrmCallLogTest extends TestCase
     ];
 
     #[Test]
-    public function the_default_moves_appointments_to_the_appointment_stage(): void
+    public function defaults_flag_dnc_and_move_appointments(): void
     {
         $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
         $this->assertSame('649809502', leapcrm_rule_for_status('set appointment', $rules)['stage_code']);
-        // No default for Do Not Call: it's handled by the history marker, not a rule.
-        $this->assertNull(leapcrm_rule_for_status('Do Not Call', $rules));
+        // Do Not Call (and its aliases) add the account's "DNC" flag in Leap.
+        foreach (['Do Not Call', 'DNC', 'do not contact'] as $s) {
+            $this->assertSame(31976, leapcrm_rule_for_status($s, $rules)['add_flag_id'], $s);
+        }
         $this->assertNull(leapcrm_rule_for_status('No Answer', $rules));
     }
 
@@ -156,7 +158,7 @@ final class LeapCrmCallLogTest extends TestCase
         $ni = leapcrm_rule_for_status('ni', $rules);
         $this->assertSame(['not interested', 'ni'], $ni['statuses'], 'every saved name round-trips');
         $this->assertSame('', $ni['stage_code'], 'a stage that no longer exists is not used');
-        $this->assertSame(0, $ni['add_flag_id'], 'flags are never written to Leap');
+        $this->assertSame(25, $ni['add_flag_id'], 'a flag the account has is kept');
         $this->assertNull(leapcrm_rule_for_status('set appointment', $rules), 'saving rules replaces the default');
     }
 
@@ -221,24 +223,12 @@ final class LeapCrmCallLogTest extends TestCase
         $this->cleanup($owner);
     }
 
-    #[Test]
-    public function the_logger_never_rewrites_a_customer_record(): void
-    {
-        // Flag writes need PUT /customers/{id} (whole-record); not shipped
-        // until proven on a test customer (PR #297 review).
-        $src = file_get_contents(__DIR__ . '/../server/public/api/crm/leapcrm/leapcrm_call_logger.php');
-        // Sanity: the pattern does find the writes we DO make.
-        $this->assertMatchesRegularExpression('/send\(\$apiKey,\s*\'POST\'/', $src);
-        $this->assertDoesNotMatchRegularExpression('/send\(\$apiKey,\s*\'PUT\'/', $src);
-        $this->assertDoesNotMatchRegularExpression('#\'customers/\' \.#', $src);
-    }
-
     // ------------------------------------------------------------------------
     // leapcrm_log_call end to end: the REAL call_done capture, Leap stubbed
     // ------------------------------------------------------------------------
 
     /** Run the logger once; returns [requests sent to Leap, events logged]. */
-    private function runLogger(string $status, array $rules, string $owner, array $payloadOverrides = [], ?callable $codeFor = null): array
+    private function runLogger(string $status, array $rules, string $owner, array $payloadOverrides = [], ?callable $codeFor = null, ?array &$customer = null, bool $putWipesEmail = false): array
     {
         $GLOBALS['__leap_test_events'] = [];
         if (!function_exists('api_log')) {
@@ -258,12 +248,24 @@ final class LeapCrmCallLogTest extends TestCase
             'leapcrm_task_user_id' => $GLOBALS['__leap_task_user'] ?? 0,
         ];
         $sent = [];
-        $send = function (string $key, string $method, string $path, array $fields) use (&$sent, $codeFor) {
+        $send = function (string $key, string $method, string $path, array $fields) use (&$sent, $codeFor, &$customer, $putWipesEmail) {
             $sent[] = [$method, $path, $fields];
             $code = $codeFor ? $codeFor($path) : 200;
+            if ($method === 'PUT' && is_array($customer) && $code === 200) {
+                // A fake Leap: the PUT replaces flags (and, if asked, blanks the email once).
+                $customer['flags'] = ['data' => array_map(fn($id) => ['id' => (int)$id], $fields['flag_ids'] ?? [])];
+                if ($putWipesEmail && !isset($GLOBALS['__leap_wiped'])) { $customer['email'] = ''; $GLOBALS['__leap_wiped'] = 1; }
+                else $customer['email'] = $fields['email'];
+            }
             return [$code, ['data' => ['id' => 1]], '{}', ['http_code' => $code, 'raw_body' => '{}']];
         };
-        leapcrm_log_call($state, $payload, ['duration' => 245, 'call_id' => $payload['call_id']], $status, $send);
+        $get = function (string $path) use (&$customer) {
+            return is_array($customer)
+                ? [200, ['data' => $customer], '{}', ['http_code' => 200, 'raw_body' => '{}']]
+                : [404, null, '', ['http_code' => 404, 'raw_body' => '']];
+        };
+        unset($GLOBALS['__leap_wiped']);
+        leapcrm_log_call($state, $payload, ['duration' => 245, 'call_id' => $payload['call_id']], $status, $send, $get);
         clear_leapcrm_tokens($clientId);
         return [$sent, $GLOBALS['__leap_test_events']];
     }
@@ -326,25 +328,6 @@ final class LeapCrmCallLogTest extends TestCase
     }
 
     #[Test]
-    public function do_not_call_marks_the_customer_and_never_writes_the_flag(): void
-    {
-        $owner = 'm' . random_int(100000, 999999);
-        $rules = [['statuses' => ['do not call', 'dnc', 'do not contact'], 'stage_code' => '', 'add_flag_id' => 31976, 'create_task' => false, 'task_due_days' => 1]];
-        [$sent, $events] = $this->runLogger('Do Not Call', $rules, $owner);
-        $this->assertSame(['jobs/99999999/notes'], array_column($sent, 1), 'only the note: no customer PUT');
-        $this->assertContains('leapcrm_call_log.flag_skipped', array_column($events, 0));
-        $this->assertTrue(leapcrm_calls_load($owner)['9400179']['dnc']);
-
-        // ...and the next launch skips them, whatever the cooldown.
-        $state = [];
-        $job = ['id' => 1, 'customer' => ['id' => 9400179, 'phones' => ['data' => [['label' => 'cell', 'number' => '5551234567']]], 'flags' => ['data' => []]]];
-        leapcrm_select_jobs([$job], [], leapcrm_calls_load($owner), time() + 10 * 365 * 86400, $state);
-        $this->assertSame([], $state['selected']);
-        $this->assertSame(1, $state['counts']['marked_dnc']);
-        $this->cleanup($owner);
-    }
-
-    #[Test]
     public function a_repeat_retries_only_the_writes_that_failed(): void
     {
         // Codex re-review (PR #297): a temporary Leap failure must not lose
@@ -371,6 +354,92 @@ final class LeapCrmCallLogTest extends TestCase
         $this->assertSame('2026-03-08', leapcrm_task_due_date('2026-03-07 23:30:00', 1));
         $this->assertSame('2026-12-07', leapcrm_task_due_date('2026-12-07 21:30:00', 0));
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}$/', leapcrm_task_due_date('garbage', 1));
+    }
+
+    private function fakeCustomer(): array
+    {
+        return [
+            'id' => 9400179, 'first_name' => 'Pat', 'last_name' => 'Sample', 'email' => 'pat@example.com',
+            'note' => 'Prefers mornings', 'is_commercial' => 0, 'additional_emails' => ['p2@example.com'],
+            'phones' => ['data' => [['label' => 'cell', 'number' => '5551234567', 'ext' => null]]],
+            'address' => ['id' => 10, 'address' => '1 Main', 'city' => 'Taylors', 'state_id' => 40, 'country_id' => 1, 'zip' => '29687'],
+            'billing' => ['id' => 11, 'address' => '2 Bill St', 'city' => 'Greer', 'state_id' => 40, 'country_id' => 1, 'zip' => '29650'],
+            'canvasser_type' => 'other', 'canvasser' => 'Door team',
+            'referred_by_type' => 'other', 'referred_by_note' => 'Angi',
+            'rep' => ['data' => ['id' => 105562]],
+            'custom_fields' => ['data' => [['id' => 17069, 'type' => 'text', 'value' => 'keep me']]],
+            'flags' => ['data' => [['id' => 5]]],
+        ];
+    }
+
+    #[Test]
+    public function do_not_call_adds_the_dnc_flag_in_leap_with_nothing_else_changed(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
+        $customer = $this->fakeCustomer();
+        [$sent, $events] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer);
+        $this->assertSame(['jobs/99999999/notes', 'customers/9400179'], array_column($sent, 1));
+        $this->assertSame([5, 31976], array_map(fn($f) => $f['id'], $customer['flags']['data']));
+        $this->assertSame('pat@example.com', $customer['email']);
+        $summary = array_values(array_filter($events, fn($e) => $e[0] === 'leapcrm_call_log'))[0][1];
+        $this->assertContains('flag', $summary['done']);
+        $this->assertArrayNotHasKey('dnc', leapcrm_calls_load($owner)['9400179'], 'nothing remembered on our side');
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function a_flag_write_that_changes_anything_else_is_undone_and_a_note_asks_for_it(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
+        $customer = $this->fakeCustomer();
+        [$sent, $events] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer, true);
+        // note, the flag PUT (which blanked the email), the restoring PUT, the manual-flag note
+        $this->assertSame(['jobs/99999999/notes', 'customers/9400179', 'customers/9400179', 'jobs/99999999/notes'], array_column($sent, 1));
+        $this->assertSame([5], array_map(fn($f) => $f['id'], $customer['flags']['data']), 'flags restored');
+        $this->assertSame('pat@example.com', $customer['email'], 'email restored');
+        $this->assertStringContainsString('could not be added', $sent[3][2]['note']);
+        $err = array_values(array_filter($events, fn($e) => $e[0] === 'leapcrm_call_log.flag_error'))[0][1];
+        $this->assertSame('rolled_back', $err['result']);
+        $this->assertSame(['email'], $err['changed_fields']);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function the_resend_keeps_every_field_and_never_sends_custom_fields(): void
+    {
+        $f = leapcrm_customer_put_fields($this->fakeCustomer(), [5, 31976]);
+        $this->assertArrayNotHasKey('custom_fields', $f, 'omitted = left untouched by Leap');
+        $this->assertSame(['5', '31976'], $f['flag_ids']);
+        $this->assertSame('pat@example.com', $f['email']);
+        $this->assertSame('Prefers mornings', $f['note']);
+        $this->assertSame(['p2@example.com'], $f['additional_emails']);
+        $this->assertSame('0', $f['billing']['same_as_customer_address']);
+        $this->assertSame('Greer', $f['billing']['city']);
+        $this->assertSame('Door team', $f['canvasser']);
+        $this->assertSame('105562', $f['rep_id']);
+        $c = $this->fakeCustomer();
+        $c['billing']['id'] = 10;   // shares the address record = "same as customer"
+        $this->assertSame(['same_as_customer_address' => '1'], leapcrm_customer_put_fields($c, [])['billing']);
+    }
+
+    #[Test]
+    public function an_already_flagged_customer_is_not_written(): void
+    {
+        $c = $this->fakeCustomer();
+        $puts = 0;
+        $r = leapcrm_add_customer_flag_verified(fn($p) => [200, ['data' => $c]], function () use (&$puts) { $puts++; return [200, null]; }, '9400179', 5);
+        $this->assertSame('already', $r['result']);
+        $this->assertSame(0, $puts);
+    }
+
+    #[Test]
+    public function a_rejected_flag_write_changes_nothing(): void
+    {
+        $c = $this->fakeCustomer();
+        $r = leapcrm_add_customer_flag_verified(fn($p) => [200, ['data' => $c]], fn($m, $p, $f) => [412, null], '9400179', 31976);
+        $this->assertSame(['result' => 'failed', 'changed' => [], 'step' => 'write'], $r);
     }
 
     private function cleanup(string $owner): void

@@ -481,7 +481,7 @@ function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now
   $state['counts'] += [
     'scanned' => 0, 'unreadable' => 0, 'repeated_job' => 0, 'duplicate_customer' => 0,
     'flags_unknown' => 0, 'excluded_flag' => 0, 'not_test_flag' => 0, 'no_phone' => 0,
-    'called_recently' => 0, 'attempts_reached' => 0, 'marked_dnc' => 0,
+    'called_recently' => 0, 'attempts_reached' => 0,
   ];
   $exclude  = array_map('intval', $filters['exclude_flag_ids'] ?? []);
   $only     = (int)($filters['only_flag_id'] ?? 0);
@@ -513,8 +513,6 @@ function leapcrm_select_jobs(array $jobs, array $filters, array $calls, int $now
     if (!$contact['phones']) { $state['counts']['no_phone']++; continue; }
 
     $hist = $calls[$contact['customer_id']] ?? null;
-    // This user got a "Do Not Call" result for them before: never again.
-    if (is_array($hist) && !empty($hist['dnc'])) { $state['counts']['marked_dnc']++; continue; }
     if (is_array($hist) && $cooldown > 0 && ($now - (int)($hist['last'] ?? 0)) < $cooldown) {
       $state['counts']['called_recently']++; continue;
     }
@@ -537,7 +535,6 @@ function leapcrm_empty_reason(array $counts): string {
     'called_recently'  => 'were called recently',
     'attempts_reached' => 'reached the attempts limit',
     'flags_unknown'    => "came back from Leap without their flags",
-    'marked_dnc'       => 'got a Do Not Call result from you before',
   ];
   $parts = [];
   foreach ($labels as $k => $label) {
@@ -600,24 +597,21 @@ function leapcrm_calls_load(string $owner): ?array {
  *                erase everyone's call times and silently switch the cooldown
  *                off; the next launch refuses until it's fixed).
  *
- * Locked read-modify-write. Customers untouched for 180 days are pruned
- * (except DNC-marked ones); the last 500 call ids are kept.
+ * Locked read-modify-write. Customers untouched for 180 days are pruned; the
+ * last 500 call ids are kept. (Do Not Call is NOT kept here: it's a flag in
+ * Leap, which launches already exclude.)
  */
-function leapcrm_calls_record(string $owner, string $customerId, string $callId, int $now, bool $dnc = false): array {
+function leapcrm_calls_record(string $owner, string $customerId, string $callId, int $now): array {
   $err = ['status' => 'error', 'done' => []];
   if ($customerId === '' || !preg_match('/^[0-9A-Za-z_-]+$/', $customerId)) return $err;
-  return leapcrm_calls_update($owner, function (array &$customers, array &$calls) use ($customerId, $callId, $now, $dnc) {
+  return leapcrm_calls_update($owner, function (array &$customers, array &$calls) use ($customerId, $callId, $now) {
     if ($callId !== '' && isset($calls[$callId])) {
       return ['status' => 'repeat', 'done' => array_values(array_filter((array)$calls[$callId], 'is_string'))];
     }
     $prev = is_array($customers[$customerId] ?? null) ? $customers[$customerId] : [];
-    $row  = ['last' => $now, 'n' => (int)($prev['n'] ?? 0) + 1];
-    // A "Do Not Call" result marks the customer so this user's launches skip
-    // them from now on (until flags can be written to Leap itself). Sticky.
-    if ($dnc || !empty($prev['dnc'])) $row['dnc'] = true;
-    $customers[$customerId] = $row;
+    $customers[$customerId] = ['last' => $now, 'n' => (int)($prev['n'] ?? 0) + 1];
     $cutoff = $now - 180 * 86400;
-    $customers = array_filter($customers, fn($c) => is_array($c) && (!empty($c['dnc']) || (int)($c['last'] ?? 0) >= $cutoff));
+    $customers = array_filter($customers, fn($c) => is_array($c) && (int)($c['last'] ?? 0) >= $cutoff);
     if ($callId !== '') $calls[$callId] = [];
     return ['status' => 'recorded', 'done' => []];
   }, $now) ?? $err;
@@ -751,17 +745,25 @@ function leapcrm_call_note(array $payload, string $status, int $durationSec): st
  *   [{ "statuses": ["set appointment"], "stage_code": "649809502",
  *      "create_task": false, "task_due_days": 1 }, ...]
  * ("status": "Set Appointment", a single name, is accepted too.)
- * Default, only when nothing was ever saved, and only if the account has it:
+ * Defaults, only when nothing was ever saved, and only for what the account has:
+ *   "Do Not Call" / "DNC" / "Do Not Contact" → add the customer flag named "DNC"
  *   "Set Appointment" → move to the stage named "Appointment"
- * Every call also gets a note. "Do Not Call" needs no rule: it always marks
- * the customer in the rep's call history (Leap customer flags can't be
- * written safely; see docs/crm-payloads/leapcrm/README.md).
+ * Every call also gets a note. Flags are added with
+ * leapcrm_add_customer_flag_verified() (Leap only offers whole-record writes).
  */
 function leapcrm_result_rules_normalize($saved, array $stages, array $flags): array {
   $stageCodes = array_column($stages, 'code');
 
+  $flagIds = array_column($flags, 'id');
+
   if (!is_array($saved)) {
     $rules = [];
+    foreach ($flags as $f) {
+      if (strcasecmp(trim($f['title']), 'DNC') === 0) {
+        $rules[] = ['statuses' => ['do not call', 'dnc', 'do not contact'], 'stage_code' => '', 'add_flag_id' => $f['id'], 'create_task' => false, 'task_due_days' => 1];
+        break;
+      }
+    }
     foreach ($stages as $s) {
       if (strcasecmp(trim($s['name']), 'Appointment') === 0) {
         $rules[] = ['statuses' => ['set appointment'], 'stage_code' => $s['code'], 'add_flag_id' => 0, 'create_task' => false, 'task_due_days' => 1];
@@ -786,7 +788,7 @@ function leapcrm_result_rules_normalize($saved, array $stages, array $flags): ar
     $rules[] = [
       'statuses'      => $names,
       'stage_code'    => in_array($stage, $stageCodes, true) ? $stage : '',
-      'add_flag_id'   => 0,   // never written to Leap (PUT /customers wipes fields)
+      'add_flag_id'   => (is_numeric($r['add_flag_id'] ?? null) && in_array((int)$r['add_flag_id'], $flagIds, true)) ? (int)$r['add_flag_id'] : 0,
       'create_task'   => !empty($r['create_task']),
       'task_due_days' => is_numeric($r['task_due_days'] ?? null) ? (int)min(max(0, (float)$r['task_due_days']), 365) : 1,
     ];
@@ -805,12 +807,6 @@ function leapcrm_task_due_date(string $startTime, int $days): string {
     $d = new DateTimeImmutable('today', new DateTimeZone('UTC'));
   }
   return $d->modify('+' . max(0, $days) . ' days')->format('Y-m-d');
-}
-
-/** True when a PB result means "do not call" (same variants PB's own stats use). */
-function leapcrm_status_is_dnc(string $status): bool {
-  $s = strtolower(trim($status));
-  return in_array($s, ['do not call', 'dnc', 'do not contact'], true);
 }
 
 /** The first rule whose status matches the PB result (case-insensitive), or null. */
@@ -865,4 +861,180 @@ function leapcrm_resolve_called_job(array $state, array $payload, ?callable $pbL
     }
   }
   return [null, 'not_found'];
+}
+
+// =============================================================================
+// Adding a customer flag in Leap (e.g. DNC on a "Do Not Call" result)
+//
+// Leap has no API-key endpoint that adds ONE flag: its web app uses an
+// internal PUT /api/v1/flags/apply that refuses API keys (403), and
+// POST /flags doesn't exist. The only way is PUT /customers/{id}, which
+// REPLACES the record: every field not sent is blanked (verified 2026-12-07).
+// So we read the whole customer, send every field back with the flag added,
+// then read it again and compare. If anything besides the flag changed, the
+// original record is put straight back. See docs/crm-payloads/leapcrm/README.md.
+// =============================================================================
+
+/** Includes needed to read back everything PUT /customers can write. */
+if (!defined('LEAPCRM_CUSTOMER_FULL_INCLUDES')) {
+  define('LEAPCRM_CUSTOMER_FULL_INCLUDES', 'includes[]=phones&includes[]=address&includes[]=billing&includes[]=rep'
+    . '&includes[]=canvasser&includes[]=call_center_rep&includes[]=referred_by&includes[]=custom_fields&includes[]=flags');
+}
+
+/** The data part of an included relation ({data: ...} or the object itself). */
+function leapcrm_included($v) {
+  if (is_array($v) && array_key_exists('data', $v) && count($v) <= 2) return $v['data'];
+  return $v;
+}
+
+/**
+ * Every field PUT /customers/{id} can write, re-sent from a full GET of the
+ * customer, with $flagIds as the customer's flags. custom_fields is left OUT
+ * on purpose: Leap documents that omitting it leaves stored values untouched,
+ * while sending it replaces all of them (and dropdown/user fields can't be
+ * re-sent faithfully).
+ */
+function leapcrm_customer_put_fields(array $c, array $flagIds): array {
+  $str = fn($v) => $v === null ? '' : (string)$v;
+  $f = [
+    'first_name'           => $str($c['first_name'] ?? ''),
+    'last_name'            => $str($c['last_name'] ?? ''),
+    'email'                => $str($c['email'] ?? ''),
+    'company_name'         => $str($c['company_name'] ?? ''),
+    'is_commercial'        => (string)(int)($c['is_commercial'] ?? 0),
+    'note'                 => $str($c['note'] ?? ''),
+    'management_company'   => $str($c['management_company'] ?? ''),
+    'property_name'        => $str($c['property_name'] ?? ''),
+    'call_required'        => !empty($c['call_required']) ? '1' : '0',
+    'appointment_required' => !empty($c['appointment_required']) ? '1' : '0',
+    'flag_ids'             => array_values(array_map('strval', $flagIds)),
+  ];
+  $emails = is_array($c['additional_emails'] ?? null) ? $c['additional_emails'] : [];
+  if ($emails) $f['additional_emails'] = array_values(array_map('strval', $emails));
+
+  $phones = leapcrm_included($c['phones'] ?? []);
+  $f['phones'] = [];
+  foreach (is_array($phones) ? $phones : [] as $p) {
+    if (!is_array($p)) continue;
+    $f['phones'][] = ['label' => $str($p['label'] ?? 'phone'), 'number' => $str($p['number'] ?? '')];
+  }
+
+  $addrKeys = ['address', 'address_line_1', 'city', 'state_id', 'country_id', 'zip', 'lat', 'long'];
+  $a = leapcrm_included($c['address'] ?? null);
+  if (is_array($a) && $a) {
+    $f['address'] = [];
+    foreach ($addrKeys as $k) if (($a[$k] ?? null) !== null && $a[$k] !== '') $f['address'][$k] = (string)$a[$k];
+  }
+  $b = leapcrm_included($c['billing'] ?? null);
+  if (is_array($b) && $b) {
+    // GET doesn't return same_as_customer_address: billing that shares the
+    // address record IS "same as customer", otherwise it's separate.
+    $same = is_array($a) && !empty($a['id']) && ($b['id'] ?? null) === $a['id'];
+    $f['billing'] = ['same_as_customer_address' => $same ? '1' : '0'];
+    if (!$same) {
+      foreach ($addrKeys as $k) if (($b[$k] ?? null) !== null && $b[$k] !== '') $f['billing'][$k] = (string)$b[$k];
+    }
+  }
+
+  foreach (['canvasser', 'call_center_rep'] as $who) {
+    $type = $str($c[$who . '_type'] ?? '');
+    if ($type === '') continue;
+    $f[$who . '_type'] = $type;
+    $whoVal = leapcrm_included($c[$who] ?? null);
+    if ($type === 'user') {
+      $id = is_array($whoVal) ? ($whoVal['id'] ?? null) : ($c[$who . '_id'] ?? null);
+      if ($id) $f[$who . '_id'] = (string)$id;
+    } else {
+      $f[$who] = is_array($whoVal) ? $str($whoVal['name'] ?? '') : $str($whoVal);
+    }
+  }
+
+  if (!empty($c['referred_by_type'])) {
+    $f['referred_by_type'] = $str($c['referred_by_type']);
+    if (!empty($c['referred_by_id'])) $f['referred_by_id'] = $str($c['referred_by_id']);
+    $f['referred_by_note'] = $str($c['referred_by_note'] ?? '');
+  }
+
+  $rep = leapcrm_included($c['rep'] ?? null);
+  if (is_array($rep) && !empty($rep['id'])) $f['rep_id'] = (string)$rep['id'];
+
+  return $f;
+}
+
+/** Flatten nested arrays to "a.b[0].c" => scalar, for comparing two reads. */
+function leapcrm_flatten($v, string $prefix = ''): array {
+  if (!is_array($v)) return [$prefix => $v];
+  $out = [];
+  foreach ($v as $k => $x) $out += leapcrm_flatten($x, $prefix === '' ? (string)$k : $prefix . '.' . $k);
+  return $out;
+}
+
+/**
+ * Field paths that differ between two full reads of a customer, ignoring what
+ * a flag write is expected to change: the flags, timestamps, and the address /
+ * billing record ids (Leap recreates those on every save, content unchanged).
+ */
+function leapcrm_customer_changes(array $before, array $after): array {
+  $ignore = function (string $path): bool {
+    return $path === 'flags' || strpos($path, 'flags.') === 0
+      || preg_match('/(^|\.)updated_at$/', $path)
+      || in_array($path, ['address.id', 'billing.id', 'address.data.id', 'billing.data.id'], true);
+  };
+  $fb = leapcrm_flatten($before);
+  $fa = leapcrm_flatten($after);
+  $changed = [];
+  foreach (array_unique(array_merge(array_keys($fb), array_keys($fa))) as $k) {
+    if ($ignore($k)) continue;
+    if (($fb[$k] ?? null) !== ($fa[$k] ?? null)) $changed[] = $k;
+  }
+  sort($changed);
+  return $changed;
+}
+
+/** The customer's current flag ids from a full read. */
+function leapcrm_customer_flag_ids(array $c): array {
+  $ids = [];
+  foreach ((array)leapcrm_included($c['flags'] ?? []) as $f) {
+    if (is_array($f) && !empty($f['id'])) $ids[] = (int)$f['id'];
+  }
+  return $ids;
+}
+
+/**
+ * Add one flag to a Leap customer without changing anything else, or leave
+ * the customer exactly as it was. Pure apart from the two injected calls
+ * (webhook-safe: never api_error()s):
+ *   $get(string $path): [code, json, raw, info]
+ *   $send(string $method, string $path, array $fields): [code, json, raw, info]
+ *
+ * Returns ['result' => 'added'|'already'|'rolled_back'|'failed',
+ *          'changed' => field paths that changed unexpectedly (names only),
+ *          'step' => where it failed]
+ */
+function leapcrm_add_customer_flag_verified(callable $get, callable $send, string $customerId, int $flagId): array {
+  $path = 'customers/' . rawurlencode($customerId);
+  $read = function () use ($get, $path): ?array {
+    [$code, $json] = $get($path . '?' . LEAPCRM_CUSTOMER_FULL_INCLUDES);
+    return ($code >= 200 && $code < 300 && is_array($json['data'] ?? null)) ? $json['data'] : null;
+  };
+
+  $before = $read();
+  if ($before === null) return ['result' => 'failed', 'changed' => [], 'step' => 'read'];
+  $flags = leapcrm_customer_flag_ids($before);
+  if (in_array($flagId, $flags, true)) return ['result' => 'already', 'changed' => [], 'step' => ''];
+
+  [$pCode] = $send('PUT', $path, leapcrm_customer_put_fields($before, array_merge($flags, [$flagId])));
+  if ($pCode < 200 || $pCode >= 300) return ['result' => 'failed', 'changed' => [], 'step' => 'write'];
+
+  $after = $read();
+  if ($after === null) return ['result' => 'failed', 'changed' => [], 'step' => 'verify_read'];
+  $changed = leapcrm_customer_changes($before, $after);
+  $flagged = in_array($flagId, leapcrm_customer_flag_ids($after), true);
+  if (!$changed && $flagged) return ['result' => 'added', 'changed' => [], 'step' => ''];
+
+  // Something else changed (or the flag didn't stick): put the original back.
+  $send('PUT', $path, leapcrm_customer_put_fields($before, $flags));
+  $restored = $read();
+  $left = $restored === null ? ['(could not re-read)'] : leapcrm_customer_changes($before, $restored);
+  return ['result' => 'rolled_back', 'changed' => $changed ?: ['(flag did not stick)'], 'step' => $left ? 'restore_incomplete' : 'restored'];
 }

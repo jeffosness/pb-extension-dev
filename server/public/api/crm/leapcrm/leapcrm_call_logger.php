@@ -14,24 +14,24 @@
 //   2. add a note to the job: who called, the result, duration, call notes,
 //      recording link (connected calls only)
 //   3. the user's rule for this result, resolved at launch and stored in the
-//      session (state.leapcrm_rules): move the job's stage and/or create a
-//      follow-up task
+//      session (state.leapcrm_rules): move the job's stage, create a follow-up
+//      task, and/or add a customer flag (DNC on "Do Not Call" by default)
 // Each PhoneBurner call id is handled once: a repeat (webhook retry or
 // replay) is skipped entirely, so it can't add notes/tasks or count twice.
 //
-// Not written yet: customer flags (e.g. adding DNC on a "Do Not Call"
-// result). Leap's only way is PUT /customers/{id}, which re-sends the whole
-// record and may blank fields; it ships in its own PR once proven on a test
-// customer. Rules with add_flag_id are logged as leapcrm_call_log.flag_skipped.
+// Customer flags: Leap's only way is PUT /customers/{id}, which replaces the
+// whole record, so leapcrm_add_customer_flag_verified() re-sends everything,
+// re-reads, and undoes the write if anything besides the flag changed.
 //
 // Transcripts are not sent to Leap (no api_transcript callback at launch).
 
 require_once __DIR__ . '/leapcrm_helpers.php';
 
 /**
- * $send is for tests only: a stand-in for leapcrm_api_send (same signature).
+ * $send / $get are for tests only: stand-ins for leapcrm_api_send /
+ * leapcrm_api_get_json (same signatures, $get without the key).
  */
-function leapcrm_log_call(array $state, array $payload, array $lastCall, string $status, ?callable $send = null): void {
+function leapcrm_log_call(array $state, array $payload, array $lastCall, string $status, ?callable $send = null, ?callable $get = null): void {
   $send = $send ?? 'leapcrm_api_send';
   $clientId = (string)($state['client_id'] ?? '');
   $cidHash  = substr(hash('sha256', $clientId), 0, 12);
@@ -77,7 +77,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   $owner = leapcrm_calls_owner($state['member_user_id'] ?? null, $clientId);
   $callKey = (string)($callId ?? '');
   try {
-    $history = leapcrm_calls_record($owner, $customerId, $callKey, time(), leapcrm_status_is_dnc($status));
+    $history = leapcrm_calls_record($owner, $customerId, $callKey, time());
   } catch (\Throwable $e) {
     $history = ['status' => 'error', 'done' => []];   // never lose the note over a history problem
   }
@@ -126,6 +126,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   $todo  = ['note'];
   if ($rule !== null && ($rule['stage_code'] ?? '') !== '') $todo[] = 'stage';
   if ($rule !== null && !empty($rule['create_task']))      $todo[] = 'task';
+  if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) $todo[] = 'flag';
   $todo = array_values(array_diff($todo, $alreadyDone));
   if ($isRepeat && !$todo) {
     api_log('leapcrm_call_log.skip', ['client_id_hash' => $cidHash, 'reason' => 'duplicate_call', 'call_id' => $callId]);
@@ -176,8 +177,41 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     try { leapcrm_calls_mark_done($owner, $callKey, $done, time()); } catch (\Throwable $e) { /* logged below via done[] */ }
   }
 
-  if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) {
-    api_log('leapcrm_call_log.flag_skipped', ['client_id_hash' => $cidHash, 'call_id' => $callId, 'reason' => 'not_supported_yet']);
+  // 5. Customer flag (e.g. DNC on "Do Not Call"). Leap only allows
+  // whole-record customer writes, so this reads, re-sends everything with the
+  // flag added, and verifies; anything else changing is undone at once. If the
+  // flag can't be added safely, a note on the job asks for it by hand, so the
+  // request is never lost (nothing is remembered on our side).
+  $flagId = $rule !== null ? (int)($rule['add_flag_id'] ?? 0) : 0;
+  if ($flagId > 0 && in_array('flag', $todo, true)) {
+    $flagResult = ['result' => 'failed', 'changed' => [], 'step' => 'no_customer'];
+    if ($customerId !== '') {
+      $getFn  = $get ?? fn(string $p) => leapcrm_api_get_json($apiKey, $p, 8);
+      $sendFn = fn(string $m, string $p, array $f) => $send($apiKey, $m, $p, $f);
+      $flagResult = leapcrm_add_customer_flag_verified($getFn, $sendFn, $customerId, $flagId);
+    }
+    if (in_array($flagResult['result'], ['added', 'already'], true)) {
+      $done[] = 'flag';
+    } else {
+      api_log('leapcrm_call_log.flag_error', [
+        'client_id_hash' => $cidHash,
+        'call_id'        => $callId,
+        'result'         => $flagResult['result'],
+        'step'           => $flagResult['step'],
+        'changed_fields' => array_slice($flagResult['changed'], 0, 20),   // field names only
+      ]);
+      $title = 'the flag';
+      foreach ((array)($state['leapcrm_flag_titles'] ?? []) as $fid => $ft) {
+        if ((int)$fid === $flagId) $title = 'the "' . $ft . '" flag';
+      }
+      [$fCode] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', [
+        'note' => 'PhoneBurner: this call was marked "' . $status . '", but ' . $title
+          . ' could not be added to the customer automatically. Please add it in Leap.',
+      ]);
+      // Counts as handled once the manual-flag note is posted, so a resend
+      // doesn't post it again.
+      if ($ok($fCode)) $done[] = 'flag';
+    }
   }
 
   api_log('leapcrm_call_log', [

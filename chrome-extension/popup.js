@@ -2354,7 +2354,6 @@ async function previewLeapcrm() {
   const parts = [];
   const add = (n, label) => { if (n) parts.push(`${n} ${label}`); };
   add(c.excluded_flag, "excluded by flag");
-  add(c.marked_dnc, "marked Do Not Call");
   add(c.called_recently, "called recently");
   add(c.attempts_reached, "at the call limit");
   add(c.no_phone, "without a phone");
@@ -2407,7 +2406,7 @@ async function launchLeapcrmDialSession() {
 
 // ----- Settings -----
 
-function leapcrmRuleRow(rule, stages) {
+function leapcrmRuleRow(rule, stages, flags) {
   const row = document.createElement("div");
   row.className = "leapcrm-rule mt-6";
   row.style.cssText = "border:1px solid #e5e7eb;border-radius:6px;padding:6px;";
@@ -2445,7 +2444,11 @@ function leapcrmRuleRow(rule, stages) {
   remove.className = "mt-4";
   remove.addEventListener("click", () => row.remove());
 
-  row.append(status, stageSel, taskWrap, remove);
+  const flagSel = document.createElement("select");
+  flagSel.className = "leapcrm-rule-flag mt-4";
+  leapcrmFillSelect(flagSel, (flags || []).map((f) => ({ value: f.id, label: `Add the ${f.title} flag` })), rule.add_flag_id || "", { value: "", label: "Don't add a flag" });
+
+  row.append(status, stageSel, flagSel, taskWrap, remove);
   return row;
 }
 
@@ -2518,9 +2521,10 @@ async function renderLeapcrmSettings(force = false) {
       rulesBox.appendChild(leapcrmRuleRow({
         statuses: r.statuses || [],
         stage_code: r.stage_code || "",
+        add_flag_id: r.add_flag_id || 0,
         create_task: !!r.create_task,
         task_due_days: r.task_due_days ?? 1,
-      }, opts.stages));
+      }, opts.stages, opts.flags));
     }
   }
   LEAPCRM_STATE.settingsLoaded = true;
@@ -2529,7 +2533,7 @@ async function renderLeapcrmSettings(force = false) {
 
 function leapcrmAddRule() {
   const opts = LEAPCRM_STATE.options;
-  $("leapcrm-rules")?.appendChild(leapcrmRuleRow({}, opts ? opts.stages : []));
+  $("leapcrm-rules")?.appendChild(leapcrmRuleRow({}, opts ? opts.stages : [], opts ? opts.flags : []));
 }
 
 async function saveLeapcrmSettings() {
@@ -2547,6 +2551,7 @@ async function saveLeapcrmSettings() {
       statuses: (row.querySelector(".leapcrm-rule-status")?.value || "")
         .split(String.fromCharCode(10)).map((s) => s.trim()).filter(Boolean),
       stage_code: row.querySelector(".leapcrm-rule-stage")?.value || "",
+      add_flag_id: Number(row.querySelector(".leapcrm-rule-flag")?.value || 0) || 0,
       create_task: !!row.querySelector(".leapcrm-rule-task")?.checked,
       task_due_days: Number(row.querySelector(".leapcrm-rule-days")?.value || 1),
     }))
