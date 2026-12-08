@@ -126,7 +126,14 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   $todo  = ['note'];
   if ($rule !== null && ($rule['stage_code'] ?? '') !== '') $todo[] = 'stage';
   if ($rule !== null && !empty($rule['create_task']))      $todo[] = 'task';
-  if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) $todo[] = 'flag';
+  // Flags to add: the Do Not Call flag on a DNC result (its own setting, so
+  // saved result rules can never switch it off) plus the rule's flag.
+  $flagsToAdd = [];
+  $dncFlag = (int)($state['leapcrm_dnc_flag_id'] ?? 0);
+  if ($dncFlag > 0 && leapcrm_status_is_dnc($status)) $flagsToAdd[] = $dncFlag;
+  if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) $flagsToAdd[] = (int)$rule['add_flag_id'];
+  $flagsToAdd = array_values(array_unique($flagsToAdd));
+  if ($flagsToAdd) $todo[] = 'flag';
   $todo = array_values(array_diff($todo, $alreadyDone));
   if ($isRepeat && !$todo) {
     api_log('leapcrm_call_log.skip', ['client_id_hash' => $cidHash, 'reason' => 'duplicate_call', 'call_id' => $callId]);
@@ -173,41 +180,56 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     if ($ok($tCode)) $done[] = 'task'; else $logFail('task', $tInfo, $tJson);
   }
 
-  // 5. Customer flag (e.g. DNC on "Do Not Call"). Leap only allows
-  // whole-record customer writes, so this reads, re-sends everything with the
-  // flag added, and verifies; anything else changing is undone at once. If the
-  // flag can't be added safely, a note on the job asks for it by hand, so the
-  // request is never lost (nothing is remembered on our side).
-  $flagId = $rule !== null ? (int)($rule['add_flag_id'] ?? 0) : 0;
-  if ($flagId > 0 && in_array('flag', $todo, true)) {
-    $flagResult = ['result' => 'failed', 'changed' => [], 'step' => 'no_customer'];
+  // 5. Customer flags: the Do Not Call flag (its own setting, applied on any
+  // "Do Not Call" / "DNC" / "Do Not Contact" result whatever rules are saved)
+  // plus a flag from the result's rule. Leap only allows whole-record
+  // customer writes, so leapcrm_add_customer_flag_verified() re-sends
+  // everything, re-reads, and puts the original back if anything else
+  // changed. If a flag can't be added safely, a note on the job asks for it
+  // by hand, so the request is never lost (nothing is remembered on our side).
+  // One flag step per customer at a time (a PB resend can overlap).
+  if (in_array('flag', $todo, true)) {
+    $flagOk = true;
+    $lock = null;
     if ($customerId !== '') {
-      $getFn  = $get ?? fn(string $p) => leapcrm_api_get_json($apiKey, $p, 8);
-      $sendFn = fn(string $m, string $p, array $f) => $send($apiKey, $m, $p, $f);
-      $flagResult = leapcrm_add_customer_flag_verified($getFn, $sendFn, $customerId, $flagId);
+      $lock = @fopen(dirname(leapcrm_calls_path($owner)) . '/flaglock_' . preg_replace('/[^0-9A-Za-z_-]/', '', $customerId) . '.lock', 'c');
+      if ($lock !== false) { @chmod(stream_get_meta_data($lock)['uri'], 0600); @flock($lock, LOCK_EX); }
     }
-    if (in_array($flagResult['result'], ['added', 'already'], true)) {
-      $done[] = 'flag';
-    } else {
-      api_log('leapcrm_call_log.flag_error', [
+    $getFn  = $get ?? fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 8);
+    $sendFn = fn(string $m, string $p, array $f) => $send($apiKey, $m, $p, $f);
+    $titles = (array)($state['leapcrm_flag_titles'] ?? []);
+    foreach ($flagsToAdd as $flagId) {
+      $r = $customerId !== ''
+        ? leapcrm_add_customer_flag_verified($getFn, $sendFn, $customerId, $flagId)
+        : ['result' => 'failed', 'step' => 'no_customer', 'changed' => [], 'left' => [], 'http' => null, 'provider_msg' => null];
+      if (in_array($r['result'], ['added', 'already'], true)) continue;
+
+      $incomplete = $r['result'] === 'restore_incomplete';
+      api_log($incomplete ? 'leapcrm_call_log.flag_restore_incomplete' : 'leapcrm_call_log.flag_error', [
         'client_id_hash' => $cidHash,
         'call_id'        => $callId,
-        'result'         => $flagResult['result'],
-        'step'           => $flagResult['step'],
-        'changed_fields' => array_slice($flagResult['changed'], 0, 20),   // field names only
+        'flag_id'        => $flagId,
+        'result'         => $r['result'],
+        'step'           => $r['step'],
+        'changed_fields' => array_slice($r['changed'], 0, 20),   // field names only
+        'left_fields'    => array_slice($r['left'], 0, 20),
+        'status'         => $r['http'],
+        'provider_msg'   => $r['provider_msg'],
       ]);
-      $title = 'the flag';
-      foreach ((array)($state['leapcrm_flag_titles'] ?? []) as $fid => $ft) {
-        if ((int)$fid === $flagId) $title = 'the "' . $ft . '" flag';
+      $title = isset($titles[$flagId]) ? 'the "' . $titles[$flagId] . '" flag' : 'a flag';
+      $msg = 'PhoneBurner: this call was marked "' . $status . '", but ' . $title
+        . ' could not be added to the customer automatically. Please add it in Leap.';
+      if ($incomplete) {
+        $msg .= ' Also please check these customer details, which may have changed: '
+          . implode(', ', array_slice($r['left'], 0, 10)) . '.';
       }
-      [$fCode] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', [
-        'note' => 'PhoneBurner: this call was marked "' . $status . '", but ' . $title
-          . ' could not be added to the customer automatically. Please add it in Leap.',
-      ]);
-      // Counts as handled once the manual-flag note is posted, so a resend
-      // doesn't post it again.
-      if ($ok($fCode)) $done[] = 'flag';
+      [$fCode] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $msg]);
+      if (!$ok($fCode)) $flagOk = false;
     }
+    if ($lock) { @flock($lock, LOCK_UN); fclose($lock); }
+    // Handled once every flag was added or its "please add it" note posted,
+    // so a resend of this call doesn't repeat it.
+    if ($flagOk) $done[] = 'flag';
   }
 
   // Remember what succeeded (incl. the flag step) so a resend of this call

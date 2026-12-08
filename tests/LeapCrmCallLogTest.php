@@ -129,11 +129,16 @@ final class LeapCrmCallLogTest extends TestCase
     {
         $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
         $this->assertSame('649809502', leapcrm_rule_for_status('set appointment', $rules)['stage_code']);
-        // Do Not Call (and its aliases) add the account's "DNC" flag in Leap.
-        foreach (['Do Not Call', 'DNC', 'do not contact'] as $s) {
-            $this->assertSame(31976, leapcrm_rule_for_status($s, $rules)['add_flag_id'], $s);
-        }
+        // Do Not Call is its own setting (prefs.dnc_flag_id), not a rule.
+        $this->assertNull(leapcrm_rule_for_status('Do Not Call', $rules));
         $this->assertNull(leapcrm_rule_for_status('No Answer', $rules));
+        $stages = [['code' => '803231434', 'name' => 'Lead']];
+        $this->assertSame(31976, leapcrm_prefs_normalize([], $stages, $this->flags)['dnc_flag_id'], 'default: the DNC flag');
+        $this->assertSame(0, leapcrm_prefs_normalize(['dnc_flag_id' => 0], $stages, $this->flags)['dnc_flag_id'], 'saved 0 = off');
+        $this->assertSame(25, leapcrm_prefs_normalize(['dnc_flag_id' => 25], $stages, $this->flags)['dnc_flag_id']);
+        $this->assertSame(0, leapcrm_prefs_normalize(['dnc_flag_id' => 999], $stages, $this->flags)['dnc_flag_id'], 'unknown flag dropped');
+        $this->assertTrue(leapcrm_status_is_dnc(' Do Not Call '));
+        $this->assertFalse(leapcrm_status_is_dnc('No Answer'));
     }
 
     #[Test]
@@ -246,6 +251,7 @@ final class LeapCrmCallLogTest extends TestCase
             'contacts_map'   => ['99999999' => ['leap_customer_id' => '9400179', 'crm_name' => 'leapcrm']],
             'leapcrm_rules'  => $rules,
             'leapcrm_task_user_id' => $GLOBALS['__leap_task_user'] ?? 0,
+            'leapcrm_dnc_flag_id'  => $GLOBALS['__leap_dnc'] ?? 0,
         ];
         $sent = [];
         $send = function (string $key, string $method, string $path, array $fields) use (&$sent, $codeFor, &$customer, $putWipesEmail) {
@@ -254,8 +260,12 @@ final class LeapCrmCallLogTest extends TestCase
             if ($method === 'PUT' && is_array($customer) && $code === 200) {
                 // A fake Leap: the PUT replaces flags (and, if asked, blanks the email once).
                 $customer['flags'] = ['data' => array_map(fn($id) => ['id' => (int)$id], $fields['flag_ids'] ?? [])];
-                if ($putWipesEmail && !isset($GLOBALS['__leap_wiped'])) { $customer['email'] = ''; $GLOBALS['__leap_wiped'] = 1; }
+                $wipe = $putWipesEmail && (!isset($GLOBALS['__leap_wiped']) || !empty($GLOBALS['__leap_wipe_always']));
+                if ($wipe) { $customer['email'] = ''; $GLOBALS['__leap_wiped'] = 1; }
                 else $customer['email'] = $fields['email'];
+                if (!empty($GLOBALS['__leap_drop_flag5'])) {
+                    $customer['flags']['data'] = array_values(array_filter($customer['flags']['data'], fn($f) => $f['id'] !== 5));
+                }
             }
             return [$code, ['data' => ['id' => 1]], '{}', ['http_code' => $code, 'raw_body' => '{}']];
         };
@@ -376,7 +386,8 @@ final class LeapCrmCallLogTest extends TestCase
     public function do_not_call_adds_the_dnc_flag_in_leap_with_nothing_else_changed(): void
     {
         $owner = 'm' . random_int(100000, 999999);
-        $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
+        $rules = leapcrm_result_rules_normalize([['status' => 'Set Appointment', 'stage_code' => '649809502']], $this->stages, $this->flags);
+        $GLOBALS['__leap_dnc'] = 31976;   // saved rules have no DNC rule: the setting still applies
         $customer = $this->fakeCustomer();
         [$sent, $events] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer);
         $this->assertSame(['jobs/99999999/notes', 'customers/9400179'], array_column($sent, 1));
@@ -392,7 +403,8 @@ final class LeapCrmCallLogTest extends TestCase
     public function a_flag_write_that_changes_anything_else_is_undone_and_a_note_asks_for_it(): void
     {
         $owner = 'm' . random_int(100000, 999999);
-        $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
+        $rules = leapcrm_result_rules_normalize([['status' => 'Set Appointment', 'stage_code' => '649809502']], $this->stages, $this->flags);
+        $GLOBALS['__leap_dnc'] = 31976;   // saved rules have no DNC rule: the setting still applies
         $customer = $this->fakeCustomer();
         [$sent, $events] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer, true);
         // note, the flag PUT (which blanked the email), the restoring PUT, the manual-flag note
@@ -439,7 +451,7 @@ final class LeapCrmCallLogTest extends TestCase
     {
         $c = $this->fakeCustomer();
         $r = leapcrm_add_customer_flag_verified(fn($p) => [200, ['data' => $c]], fn($m, $p, $f) => [412, null], '9400179', 31976);
-        $this->assertSame(['result' => 'failed', 'changed' => [], 'step' => 'write'], $r);
+        $this->assertSame(['failed', 'write', []], [$r['result'], $r['step'], $r['changed']]);
     }
 
     #[Test]
@@ -458,13 +470,97 @@ final class LeapCrmCallLogTest extends TestCase
     {
         // Codex review: the flag step's result must be saved after it runs.
         $owner = 'm' . random_int(100000, 999999);
-        $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
+        $rules = leapcrm_result_rules_normalize([['status' => 'Set Appointment', 'stage_code' => '649809502']], $this->stages, $this->flags);
+        $GLOBALS['__leap_dnc'] = 31976;   // saved rules have no DNC rule: the setting still applies
         $customer = $this->fakeCustomer();
         [$sent1] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer, true);
         $this->assertCount(2, array_filter(array_column($sent1, 1), fn($p) => $p === 'jobs/99999999/notes'));
         [$sent2] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer, true);
         $this->assertSame([], $sent2, 'note and flag step both already done');
         $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function commercial_customers_get_the_note_instead_of_a_write(): void
+    {
+        // Not proven to round-trip yet: no PUT, the manual-flag note instead.
+        $owner = 'm' . random_int(100000, 999999);
+        $GLOBALS['__leap_dnc'] = 31976;
+        $customer = $this->fakeCustomer();
+        $customer['is_commercial'] = 1;
+        [$sent, $events] = $this->runLogger('Do Not Call', [], $owner, [], null, $customer);
+        $this->assertSame(['jobs/99999999/notes', 'jobs/99999999/notes'], array_column($sent, 1));
+        $err = array_values(array_filter($events, fn($e) => $e[0] === 'leapcrm_call_log.flag_error'))[0][1];
+        $this->assertSame(['skipped', 'commercial_customer'], [$err['result'], $err['step']]);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function losing_another_flag_counts_as_damage_and_is_undone(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $GLOBALS['__leap_dnc'] = 31976;
+        $GLOBALS['__leap_drop_flag5'] = 1;   // fake Leap silently drops the existing flag on the first PUT
+        $customer = $this->fakeCustomer();
+        $orig = $customer;
+        $calls = 0;
+        $get = fn($p) => [200, ['data' => $customer]];
+        $r = leapcrm_add_customer_flag_verified(
+            function ($p) use (&$customer) { return [200, ['data' => $customer]]; },
+            function ($m, $p, $f) use (&$customer, &$calls) {
+                $calls++;
+                $ids = array_map('intval', $f['flag_ids']);
+                if ($calls === 1) $ids = array_values(array_diff($ids, [5]));   // drop flag 5 on the write
+                $customer['flags'] = ['data' => array_map(fn($i) => ['id' => $i], array_filter($ids))];
+                return [200, null];
+            },
+            '9400179', 31976
+        );
+        $this->assertSame('rolled_back', $r['result']);
+        $this->assertContains('flags', $r['changed']);
+        $this->assertSame([5], array_column($customer['flags']['data'], 'id'), 'original flags restored');
+    }
+
+    #[Test]
+    public function a_restore_that_cannot_undo_the_damage_is_reported_with_the_fields(): void
+    {
+        $owner = 'm' . random_int(100000, 999999);
+        $GLOBALS['__leap_dnc'] = 31976;
+        $GLOBALS['__leap_wipe_always'] = 1;   // every PUT blanks the email
+        $customer = $this->fakeCustomer();
+        [$sent, $events] = $this->runLogger('Do Not Call', [], $owner, [], null, $customer, true);
+        $bad = array_values(array_filter($events, fn($e) => $e[0] === 'leapcrm_call_log.flag_restore_incomplete'));
+        $this->assertCount(1, $bad);
+        $this->assertSame(['email'], $bad[0][1]['left_fields']);
+        $note = end($sent)[2]['note'];
+        $this->assertStringContainsString('please check these customer details', $note);
+        $this->assertStringContainsString('email', $note);
+        $this->cleanup($owner);
+    }
+
+    #[Test]
+    public function no_flags_is_sent_explicitly(): void
+    {
+        // Verified live: omitting flag_ids leaves flags unchanged; flag_ids[0]= clears them.
+        $this->assertSame([''], leapcrm_customer_put_fields($this->fakeCustomer(), [])['flag_ids']);
+    }
+
+    #[Test]
+    public function unproven_customer_shapes_are_blocked(): void
+    {
+        $c = $this->fakeCustomer();
+        $this->assertNull(leapcrm_customer_flag_write_blocker($c));
+        $c2 = $c; $c2['referred_by_type'] = 'referral'; $c2['referred_by_id'] = 84087;
+        $this->assertNull(leapcrm_customer_flag_write_blocker($c2), 'referral: proven live');
+        $this->assertSame('commercial_customer', leapcrm_customer_flag_write_blocker(['is_commercial' => 1] + $c));
+        $this->assertSame('canvasser_type_user', leapcrm_customer_flag_write_blocker(['canvasser_type' => 'user'] + $c));
+        $this->assertSame('call_center_rep_type_user', leapcrm_customer_flag_write_blocker(['call_center_rep_type' => 'user'] + $c));
+        $this->assertSame('referred_by_customer', leapcrm_customer_flag_write_blocker(['referred_by_type' => 'customer'] + $c));
+    }
+
+    protected function tearDown(): void
+    {
+        unset($GLOBALS['__leap_dnc'], $GLOBALS['__leap_wipe_always'], $GLOBALS['__leap_drop_flag5'], $GLOBALS['__leap_wiped']);
     }
 
     private function cleanup(string $owner): void

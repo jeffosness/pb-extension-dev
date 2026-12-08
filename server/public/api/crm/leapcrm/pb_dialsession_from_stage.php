@@ -118,7 +118,9 @@ if ($onlyFlagId > 0 && !in_array($onlyFlagId, array_column($flags, 'id'), true))
 }
 
 $filters = [
-  'exclude_flag_ids' => $prefs['exclude_flag_ids'],
+  // The Do Not Call flag is always excluded, even if it isn't ticked in the
+  // excluded-flags list (someone marked Do Not Call must never be dialed).
+  'exclude_flag_ids' => array_values(array_unique(array_merge($prefs['exclude_flag_ids'], $prefs['dnc_flag_id'] > 0 ? [$prefs['dnc_flag_id']] : []))),
   'only_flag_id'     => $onlyFlagId,
   'cooldown_seconds' => leapcrm_cooldown_seconds($prefs['cooldown_value'], $prefs['cooldown_unit']),
   'max_attempts'     => $prefs['max_attempts'],
@@ -409,6 +411,7 @@ $sessionState = [
   // stages and flags so the call logger needs no extra Leap calls.
   'leapcrm_rules'   => leapcrm_result_rules_normalize($saved['result_rules'] ?? null, $stages, $flags),
   'leapcrm_task_user_id' => $prefs['task_user_id'],
+  'leapcrm_dnc_flag_id'  => $prefs['dnc_flag_id'],
   // Flag names, for the "please add it by hand" note if a flag write fails.
   'leapcrm_flag_titles'  => array_column($flags, 'title', 'id'),
 ];

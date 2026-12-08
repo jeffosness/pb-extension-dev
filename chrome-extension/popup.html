@@ -788,6 +788,9 @@
           <label class="mt-8">Never dial customers with these flags</label>
           <div id="leapcrm-exclude-flags" class="help-text"></div>
 
+          <label for="leapcrm-dnc-flag" class="mt-8">When a call is marked "Do Not Call", add this flag in Leap</label>
+          <select id="leapcrm-dnc-flag"></select>
+
           <label for="leapcrm-cooldown-value" class="mt-8">Skip anyone you called in the last</label>
           <div>
             <input type="number" id="leapcrm-cooldown-value" min="0" step="1" style="width: 70px;" />
@@ -801,7 +804,7 @@
 
           <label for="leapcrm-max-attempts" class="mt-8">Stop after this many calls to a customer</label>
           <input type="number" id="leapcrm-max-attempts" min="0" step="1" style="width: 70px;" />
-          <div class="help-text">0 = no limit. A "Do Not Call" result adds the customer's DNC flag in Leap (see After each call), which keeps them out of future sessions.</div>
+          <div class="help-text">0 = no limit.</div>
 
           <label for="leapcrm-task-user" class="mt-8">Assign follow-up tasks to</label>
           <select id="leapcrm-task-user"></select>

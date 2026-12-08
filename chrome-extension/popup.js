@@ -2499,6 +2499,13 @@ async function renderLeapcrmSettings(force = false) {
     }
   }
 
+  leapcrmFillSelect(
+    $("leapcrm-dnc-flag"),
+    opts.flags.map((f) => ({ value: f.id, label: f.title })),
+    p.dnc_flag_id || 0,
+    { value: "0", label: "Don't add a flag" }
+  );
+
   const cv = $("leapcrm-cooldown-value");
   if (cv) cv.value = String(p.cooldown_value ?? 0);
   const cu = $("leapcrm-cooldown-unit");
@@ -2563,6 +2570,7 @@ async function saveLeapcrmSettings() {
     cooldown_unit: $("leapcrm-cooldown-unit")?.value || "hours",
     max_attempts: Math.max(0, Number($("leapcrm-max-attempts")?.value || 0)),
     task_user_id: Number($("leapcrm-task-user")?.value || 0),
+    dnc_flag_id: Number($("leapcrm-dnc-flag")?.value || 0),
     result_rules: rules,
   };
 
