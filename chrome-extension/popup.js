@@ -2227,6 +2227,7 @@ async function fetchLeapcrmOptions(gen) {
     flags: Array.isArray(resp.flags) ? resp.flags : [],
     users: Array.isArray(resp.users) ? resp.users : [],
     prefs: resp.prefs || {},
+    leadLimits: Array.isArray(resp.lead_limits) ? resp.lead_limits.map(Number).filter((n) => n > 0) : [],
   };
   return LEAPCRM_STATE.options;
 }
@@ -2281,6 +2282,14 @@ async function refreshLeapcrmDialUi() {
     opts.stages.map((s) => ({ value: s.code, label: s.jobs_count != null ? `${s.name} (${s.jobs_count})` : s.name })),
     (prefs.stage_codes || [])[0] || ""
   );
+  // "How many leads" choices come from the server (leapcrm_options.php), so
+  // they can change without a new extension release.
+  const limits = Array.isArray(opts.leadLimits) && opts.leadLimits.length ? opts.leadLimits : [25, 50, 100, 250, 500];
+  leapcrmFillSelect(
+    $("leapcrm-lead-limit"),
+    limits.map((n) => ({ value: n, label: `Up to ${n}` })),
+    prefs.lead_limit || limits[limits.length - 1]
+  );
   leapcrmFillSelect(
     $("leapcrm-only-flag"),
     opts.flags.map((f) => ({ value: f.id, label: f.title })),
@@ -2307,7 +2316,21 @@ async function refreshLeapcrmDialUi() {
 function leapcrmLaunchSelection() {
   const stage = $("leapcrm-stage-select")?.value || "";
   const onlyFlag = Number($("leapcrm-only-flag")?.value || 0) || 0;
-  return { stage_codes: stage ? [stage] : [], only_flag_id: onlyFlag };
+  const maxLeads = Number($("leapcrm-lead-limit")?.value || 0) || 0;
+  const sel = { stage_codes: stage ? [stage] : [], only_flag_id: onlyFlag };
+  if (maxLeads > 0) sel.max_leads = maxLeads;
+  return sel;
+}
+
+// Remember the "How many leads" choice for next time (saved per PB user;
+// merged with the other Leap settings on the server).
+async function onLeapcrmLeadLimitChange() {
+  const n = Number($("leapcrm-lead-limit")?.value || 0) || 0;
+  if (n > 0) {
+    sendToBackground({ type: "SAVE_CRM_PREFERENCES", provider: "leapcrm", preferences: { lead_limit: n } });
+    if (LEAPCRM_STATE.options?.prefs) LEAPCRM_STATE.options.prefs.lead_limit = n;
+  }
+  previewLeapcrm();
 }
 
 // Dry run: how many leads a launch would dial right now, and why others are skipped.
@@ -2338,7 +2361,8 @@ async function previewLeapcrm() {
   add(c.not_test_flag, "without the chosen flag");
   add(c.duplicate_customer, "duplicate customers");
   add(c.flags_unknown, "missing flag info");
-  let text = `${resp.selected || 0} leads ready to dial (newest first, up to 500).`;
+  const cap = leapcrmLaunchSelection().max_leads || 500;
+  let text = `${resp.selected || 0} leads ready to dial (newest first, up to ${cap}).`;
   if (parts.length) text += ` Skipping: ${parts.join(", ")}.`;
   if (resp.stopped_early === "leap_error" || resp.stopped_early === "time_budget") text += " Leap was slow, so this may be a partial count.";
   preview.textContent = text;
@@ -3122,6 +3146,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("leapcrm-dial-action")?.addEventListener("click", launchLeapcrmDialSession);
   $("leapcrm-stage-select")?.addEventListener("change", previewLeapcrm);
   $("leapcrm-only-flag")?.addEventListener("change", previewLeapcrm);
+  $("leapcrm-lead-limit")?.addEventListener("change", onLeapcrmLeadLimitChange);
   $("leapcrm-add-rule")?.addEventListener("click", leapcrmAddRule);
   $("leapcrm-save-settings")?.addEventListener("click", saveLeapcrmSettings);
   $("leapcrm-disconnect")?.addEventListener("click", disconnectLeapcrm);

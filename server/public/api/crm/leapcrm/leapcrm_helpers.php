@@ -147,6 +147,12 @@ if (!defined('LEAPCRM_APP_BASE')) {
 }
 // PhoneBurner's per-session cap (parity with every other provider).
 if (!defined('LEAPCRM_SESSION_CAP')) define('LEAPCRM_SESSION_CAP', 500);
+// "How many leads" choices offered on the launch screen. Sent to the popup by
+// leapcrm_options.php, so changing them is a server deploy, not a release.
+if (!defined('LEAPCRM_LEAD_LIMITS')) define('LEAPCRM_LEAD_LIMITS', [25, 50, 100, 250, 500]);
+if (!defined('LEAPCRM_DEFAULT_LEAD_LIMIT')) define('LEAPCRM_DEFAULT_LEAD_LIMIT', 100);
+// Pages of 100 customers read when launching "only leads with flag X".
+if (!defined('LEAPCRM_FLAG_MAX_PAGES')) define('LEAPCRM_FLAG_MAX_PAGES', 10);
 // Pages of 100 jobs we're willing to read per launch. 20 pages = 2,000 jobs.
 if (!defined('LEAPCRM_MAX_PAGES')) define('LEAPCRM_MAX_PAGES', 20);
 // Stop reading jobs after this long and dial what we have (newest first), so
@@ -197,11 +203,64 @@ function leapcrm_api_get_all(string $apiKey, string $path, int $maxPages = LEAPC
 }
 
 /**
+ * The Leap web app address the rep launched from, so follow-me stays on the
+ * site they're signed into. Leap serves the same app at app.jobprogress.com/
+ * and (www.)jobprogress.com/app/, with separate logins (pilot, 2026-12-08:
+ * follow-me sent a jobprogress.com/app user to app.jobprogress.com, which
+ * asked her to sign in again). Only *.jobprogress.com is accepted, since the
+ * browser navigates to it; anything else falls back to app.jobprogress.com.
+ */
+function leapcrm_app_base(string $launchUrl): string {
+  $p = parse_url($launchUrl);
+  $host = strtolower((string)($p['host'] ?? ''));
+  if (($p['scheme'] ?? '') !== 'https' || !preg_match('/(^|\.)jobprogress\.com$/', $host)) {
+    return LEAPCRM_APP_BASE;
+  }
+  $path = (string)($p['path'] ?? '/');
+  $prefix = preg_match('#^/app(/|$)#', $path) ? '/app/' : '/';
+  return 'https://' . $host . $prefix;
+}
+
+/**
  * The job's page in the Leap web app (hash-routed). Follow-me navigates here.
  */
-function leapcrm_record_url($customerId, $jobId): string {
-  return LEAPCRM_APP_BASE . '#/customer-jobs/' . rawurlencode((string)$customerId)
+function leapcrm_record_url($customerId, $jobId, string $base = LEAPCRM_APP_BASE): string {
+  return $base . '#/customer-jobs/' . rawurlencode((string)$customerId)
     . '/job/' . rawurlencode((string)$jobId) . '/overview';
+}
+
+/** A "how many leads" value, limited to the offered choices. */
+function leapcrm_lead_limit($value): int {
+  $v = is_numeric($value) ? (int)$value : 0;
+  return in_array($v, LEAPCRM_LEAD_LIMITS, true) ? $v : LEAPCRM_DEFAULT_LEAD_LIMIT;
+}
+
+/**
+ * One customer from GET /customers?stages[]&flag_ids[]&includes[]=jobs,phones,
+ * flags,address → a row shaped like a GET /jobs row (what leapcrm_select_jobs
+ * reads), for the customer's newest job in one of $stageCodes. Null if none.
+ * The job's own address isn't in this include, so the customer's is used.
+ */
+function leapcrm_customer_job_row($customer, array $stageCodes): ?array {
+  if (!is_array($customer) || empty($customer['id'])) return null;
+  $jobs = $customer['jobs'] ?? null;
+  $jobs = is_array($jobs) && isset($jobs['data']) ? $jobs['data'] : $jobs;
+  if (!is_array($jobs)) return null;
+  $best = null;
+  foreach ($jobs as $j) {
+    if (!is_array($j) || empty($j['id'])) continue;
+    $code = (string)($j['current_stage']['code'] ?? '');
+    if (!in_array($code, $stageCodes, true)) continue;
+    if ($best === null || strcmp((string)($j['created_at'] ?? ''), (string)($best['created_at'] ?? '')) > 0) $best = $j;
+  }
+  if ($best === null) return null;
+  $row = $best;
+  $row['customer_id'] = $customer['id'];
+  $row['address'] = is_array($customer['address'] ?? null) ? $customer['address'] : null;
+  $c = $customer;
+  unset($c['jobs'], $c['address']);
+  $row['customer'] = $c;
+  return $row;
 }
 
 /** Cooldown setting → seconds, capped at a year. Unknown units count as hours. */
@@ -316,6 +375,7 @@ function leapcrm_prefs_normalize($saved, array $stages, array $flags): array {
     // Leap user who gets follow-up tasks (0 = the customer's rep; Leap rejects
     // that when the customer has no rep, so the settings screen asks for one).
     'task_user_id'        => is_numeric($saved['task_user_id'] ?? null) ? max(0, (int)$saved['task_user_id']) : 0,
+    'lead_limit'          => leapcrm_lead_limit($saved['lead_limit'] ?? null),
     'missing_stage_codes' => $missingStages,
     'missing_flag_ids'    => $missingFlags,
   ];

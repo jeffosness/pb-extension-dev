@@ -133,15 +133,11 @@ if ($calls === null) {
   api_error('Could not read your Leap call history, so we can\'t tell who was called recently. Please contact PhoneBurner support.', 'server_error', 500);
 }
 
-// -----------------------------------------------------------------------------
-// Read jobs newest first (Leap ignores sort params; newest-created is its only
-// order), page by page, until 500 are selected, the stage runs out, or the
-// time budget is spent. If Leap fails or rate-limits after the first page, we
-// stop and dial what we already have (the newest leads) instead of throwing
-// the whole launch away.
-// -----------------------------------------------------------------------------
+// How many leads this session gets: the launch screen's choice, else the
+// user's saved one (both limited to LEAPCRM_LEAD_LIMITS).
+$maxLeads = leapcrm_lead_limit($data['max_leads'] ?? $prefs['lead_limit']);
+
 $stageQuery = implode('&', array_map(fn($c) => 'stages[]=' . rawurlencode($c), $prefs['stage_codes']));
-$include    = 'includes[]=customer.flags&includes[]=customer.phones&includes[]=address';
 
 $state = [];
 $now   = time();
@@ -151,35 +147,71 @@ $stoppedEarly = null;   // null | 'time_budget' | 'page_limit' | 'leap_error'
 $reachedEnd   = false;
 $t0 = microtime(true);
 
-for ($page = 1; $page <= LEAPCRM_MAX_PAGES; $page++) {
-  if ($page > 1 && (microtime(true) - $t0) > LEAPCRM_SCAN_BUDGET_S) { $stoppedEarly = 'time_budget'; break; }
+/** One page failed: stop on page 1 (nothing to dial), else dial what we have. */
+$pageFailed = function (int $page, int $code, $json, array $info) use ($leapFail, $cidHash, &$stoppedEarly): void {
+  if ($page === 1) $leapFail('leads', $code, $json, $info);
+  $fail = describe_api_failure($info, $json);
+  api_log('leapcrm_stage_launch.stopped_early', [
+    'client_id_hash' => $cidHash, 'page' => $page, 'status' => $fail['status'],
+    'provider_msg' => $fail['message'], 'curl_error' => $fail['curl_error'],
+  ]);
+  $stoppedEarly = 'leap_error';
+};
 
-  [$jCode, $jJson, , $jInfo] = leapcrm_api_get_json_retry($apiKey, "jobs?{$stageQuery}&{$include}&limit=100&page={$page}", 20);
-  if ($jCode < 200 || $jCode >= 300 || !is_array($jJson['data'] ?? null)) {
-    if ($page === 1) $leapFail('leads', $jCode, $jJson, $jInfo);
-    $fail = describe_api_failure($jInfo, $jJson);
-    api_log('leapcrm_stage_launch.stopped_early', [
-      'client_id_hash' => $cidHash, 'page' => $page, 'status' => $fail['status'],
-      'provider_msg' => $fail['message'], 'curl_error' => $fail['curl_error'],
-    ]);
-    $stoppedEarly = 'leap_error';
-    break;
+if ($onlyFlagId > 0) {
+  // ---------------------------------------------------------------------------
+  // "Only leads with flag X": Leap's /jobs can't filter by a CUSTOMER flag, but
+  // /customers can filter by flag AND stage and include each customer's jobs.
+  // One or two requests instead of reading up to 2,000 jobs (pilot, 2026-12-08:
+  // the job scan took 30-40s for a flag few leads have). Gather every page,
+  // then order by the job's creation time (newest first) before selecting.
+  // ---------------------------------------------------------------------------
+  $include = 'includes[]=jobs&includes[]=phones&includes[]=flags&includes[]=address';
+  $rows = [];
+  for ($page = 1; $page <= LEAPCRM_FLAG_MAX_PAGES; $page++) {
+    if ($page > 1 && (microtime(true) - $t0) > LEAPCRM_SCAN_BUDGET_S) { $stoppedEarly = 'time_budget'; break; }
+    [$cCode, $cJson, , $cInfo] = leapcrm_api_get_json_retry($apiKey, "customers?{$stageQuery}&flag_ids[]={$onlyFlagId}&{$include}&limit=100&page={$page}", 20);
+    if ($cCode < 200 || $cCode >= 300 || !is_array($cJson['data'] ?? null)) { $pageFailed($page, $cCode, $cJson, $cInfo); break; }
+    $pagesRead++;
+    $pg = $cJson['meta']['pagination'] ?? [];
+    if ($total === null) $total = isset($pg['total']) ? (int)$pg['total'] : null;
+    foreach ($cJson['data'] as $cust) {
+      $row = leapcrm_customer_job_row($cust, $prefs['stage_codes']);
+      if ($row !== null) $rows[] = $row;
+    }
+    $lastPage = (int)($pg['total_pages'] ?? 0);
+    if (!$cJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
   }
-  $pagesRead++;
+  usort($rows, fn($a, $b) => strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? '')));
+  leapcrm_select_jobs($rows, $filters, $calls, $now, $state, $maxLeads);
+  if ($stoppedEarly === null && !$reachedEnd) $stoppedEarly = 'page_limit';
+} else {
+  // ---------------------------------------------------------------------------
+  // Read jobs newest first (Leap ignores sort params; newest-created is its
+  // only order), page by page, until $maxLeads are selected, the stage runs
+  // out, or the time budget is spent.
+  // ---------------------------------------------------------------------------
+  $include = 'includes[]=customer.flags&includes[]=customer.phones&includes[]=address';
+  for ($page = 1; $page <= LEAPCRM_MAX_PAGES; $page++) {
+    if ($page > 1 && (microtime(true) - $t0) > LEAPCRM_SCAN_BUDGET_S) { $stoppedEarly = 'time_budget'; break; }
+    [$jCode, $jJson, , $jInfo] = leapcrm_api_get_json_retry($apiKey, "jobs?{$stageQuery}&{$include}&limit=100&page={$page}", 20);
+    if ($jCode < 200 || $jCode >= 300 || !is_array($jJson['data'] ?? null)) { $pageFailed($page, $jCode, $jJson, $jInfo); break; }
+    $pagesRead++;
+    $pg = $jJson['meta']['pagination'] ?? [];
+    if ($total === null) $total = isset($pg['total']) ? (int)$pg['total'] : null;
 
-  $pg = $jJson['meta']['pagination'] ?? [];
-  if ($total === null) $total = isset($pg['total']) ? (int)$pg['total'] : null;
+    leapcrm_select_jobs($jJson['data'], $filters, $calls, $now, $state, $maxLeads);
 
-  leapcrm_select_jobs($jJson['data'], $filters, $calls, $now, $state);
-
-  if (count($state['selected'] ?? []) >= LEAPCRM_SESSION_CAP) break;
-  $lastPage = (int)($pg['total_pages'] ?? 0);
-  if (!$jJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
+    if (count($state['selected'] ?? []) >= $maxLeads) break;
+    $lastPage = (int)($pg['total_pages'] ?? 0);
+    if (!$jJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
+  }
+  if ($stoppedEarly === null && !$reachedEnd && count($state['selected'] ?? []) < $maxLeads) {
+    $stoppedEarly = 'page_limit';
+  }
 }
 $selected = $state['selected'] ?? [];
-if ($stoppedEarly === null && !$reachedEnd && count($selected) < LEAPCRM_SESSION_CAP) {
-  $stoppedEarly = 'page_limit';
-}
+if (count($selected) >= $maxLeads && $stoppedEarly === 'page_limit') $stoppedEarly = null;
 
 $counts = $state['counts'] ?? [];
 $counts['selected'] = count($selected);
@@ -199,6 +231,7 @@ api_log('leapcrm_stage_launch.selected', [
   'fetch_ms'        => (int) round((microtime(true) - $t0) * 1000),
   'counts'          => $counts,
   'only_flag'       => $onlyFlagId > 0,
+  'max_leads'       => $maxLeads,
   'excluded_flags'  => count($filters['exclude_flag_ids']),
   'cooldown_s'      => $filters['cooldown_seconds'],
   'max_attempts'    => $filters['max_attempts'],
@@ -242,6 +275,8 @@ if (!$selected) {
 $session_token = bin2hex(random_bytes(16));
 $context     = is_array($data['context'] ?? null) ? $data['context'] : [];
 $sourceUrl   = (string)($context['url'] ?? '');
+// Follow-me opens jobs on the Leap address the rep launched from.
+$appBase     = leapcrm_app_base($sourceUrl);
 $sourceLabel = (string)($context['title'] ?? '');
 
 $pbContacts   = [];
@@ -249,7 +284,7 @@ $contacts_map = [];
 
 foreach ($selected as $c) {
   $jobId     = $c['job_id'];
-  $recordUrl = leapcrm_record_url($c['customer_id'], $jobId);
+  $recordUrl = leapcrm_record_url($c['customer_id'], $jobId, $appBase);
 
   $pbContact = [
     'first_name'        => $c['first_name'],

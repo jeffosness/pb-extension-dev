@@ -152,7 +152,9 @@
       }
 
       input[type="text"],
-      input[type="password"] {
+      input[type="password"],
+      input[type="number"],
+      textarea {
         width: 100%;
         padding: 9px 10px;
         border-radius: 12px;
@@ -162,7 +164,9 @@
         outline: none;
       }
       input[type="text"]:focus,
-      input[type="password"]:focus {
+      input[type="password"]:focus,
+      input[type="number"]:focus,
+      textarea:focus {
         border-color: rgba(91, 140, 255, 0.7);
         box-shadow: 0 0 0 3px rgba(91, 140, 255, 0.18);
       }
@@ -581,6 +585,8 @@
           <div class="card-title">Leap CRM <span class="pill">Level 3</span></div>
           <label for="leapcrm-stage-select">Dial the newest leads in this stage</label>
           <select id="leapcrm-stage-select"></select>
+          <label for="leapcrm-lead-limit" class="mt-6">How many leads</label>
+          <select id="leapcrm-lead-limit"></select>
           <label for="leapcrm-only-flag" class="mt-6">Only leads with this flag (optional)</label>
           <select id="leapcrm-only-flag"><option value="">Any lead</option></select>
           <div id="leapcrm-preview" class="help-text mt-6"></div>

@@ -1495,6 +1495,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         const stageCodes = Array.isArray(msg.stage_codes) ? msg.stage_codes.map(String) : [];
         const onlyFlagId = Number(msg.only_flag_id) || 0;
+        const maxLeads = Number(msg.max_leads) || 0;
 
         try {
           const hp = deriveHostPathFromTabUrl(leapTab.url || "");
@@ -1512,6 +1513,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const resp = await api("crm/leapcrm/pb_dialsession_from_stage.php", {
           stage_codes: stageCodes,
           only_flag_id: onlyFlagId,
+          ...(maxLeads > 0 ? { max_leads: maxLeads } : {}),
           context: { url: leapTab.url || null, title: leapTab.title || null },
         });
 

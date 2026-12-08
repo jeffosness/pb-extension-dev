@@ -325,6 +325,57 @@ final class LeapCrmSelectTest extends TestCase
     }
 
     #[Test]
+    public function follow_me_stays_on_the_leap_address_the_rep_launched_from(): void
+    {
+        // Pilot 2026-12-08: a rep signed in at jobprogress.com/app was sent to
+        // app.jobprogress.com and had to sign in again.
+        $this->assertSame('https://www.jobprogress.com/app/', leapcrm_app_base('https://www.jobprogress.com/app/?__hstc=1#/workcenter'));
+        $this->assertSame('https://app.jobprogress.com/', leapcrm_app_base('https://app.jobprogress.com/#/workcenter'));
+        $this->assertSame('https://www.jobprogress.com/app/#/customer-jobs/1/job/2/overview',
+            leapcrm_record_url(1, 2, leapcrm_app_base('https://www.jobprogress.com/app/')));
+        foreach (['https://evil.com/app/', 'https://jobprogress.com.evil.com/', 'http://app.jobprogress.com/', '', 'not a url'] as $bad) {
+            $this->assertSame('https://app.jobprogress.com/', leapcrm_app_base($bad), $bad);
+        }
+    }
+
+    #[Test]
+    public function lead_limits_are_limited_to_the_offered_choices(): void
+    {
+        $this->assertSame(250, leapcrm_lead_limit('250'));
+        $this->assertSame(LEAPCRM_DEFAULT_LEAD_LIMIT, leapcrm_lead_limit(7));
+        $this->assertSame(LEAPCRM_DEFAULT_LEAD_LIMIT, leapcrm_lead_limit(null));
+        $this->assertSame(500, leapcrm_lead_limit(500));
+        $this->assertSame(LEAPCRM_DEFAULT_LEAD_LIMIT, leapcrm_lead_limit(501));
+        $this->assertSame(50, leapcrm_prefs_normalize(['lead_limit' => 50], $this->stages(), $this->flags)['lead_limit']);
+    }
+
+    #[Test]
+    public function a_flag_search_customer_becomes_its_newest_job_in_the_stage(): void
+    {
+        // Shape of GET /customers?...&includes[]=jobs,phones,flags,address (live, Dec 2026).
+        $cust = [
+            'id' => 9400179, 'first_name' => 'Pat', 'last_name' => 'Sample', 'email' => 'pat@example.com',
+            'phones' => ['data' => [['label' => 'cell', 'number' => '5551234567', 'ext' => '']]],
+            'flags'  => ['data' => [['id' => 31478, 'title' => 'LHV', 'for' => 'customer']]],
+            'address' => ['address' => '1 Main', 'city' => 'Taylors', 'state' => ['code' => 'SC'], 'country' => ['code' => 'US'], 'zip' => '29687'],
+            'jobs' => ['data' => [
+                ['id' => 1, 'created_at' => '2026-11-01 10:00:00', 'current_stage' => ['code' => '803231434']],
+                ['id' => 2, 'created_at' => '2026-11-20 10:00:00', 'current_stage' => ['code' => '803231434']],
+                ['id' => 3, 'created_at' => '2026-12-01 10:00:00', 'current_stage' => ['code' => '111']],
+            ]],
+        ];
+        $row = leapcrm_customer_job_row($cust, ['803231434']);
+        $this->assertSame(2, $row['id'], 'newest job in the chosen stage');
+        $c = leapcrm_job_contact($row);
+        $this->assertSame('2', $c['job_id']);
+        $this->assertSame('9400179', $c['customer_id']);
+        $this->assertSame([31478], $c['flag_ids']);
+        $this->assertSame('SC', $c['address']['state']);
+        $this->assertNull(leapcrm_customer_job_row($cust, ['999']));
+        $this->assertNull(leapcrm_customer_job_row(['id' => 5], ['803231434']));
+    }
+
+    #[Test]
     public function record_url_matches_the_leap_web_app(): void
     {
         $this->assertSame(
