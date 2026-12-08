@@ -210,6 +210,11 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     } else {
       try {
         $doneNow  = leapcrm_calls_done_ops($owner, $callKey);
+        // History unreadable: flag writes are still safe to try (a repeat just
+        // finds the flag already there), but a "please add it" note could
+        // repeat on every resend, so those are skipped and logged instead.
+        $historyKnown = $doneNow !== null;
+        $doneNow = $doneNow ?? [];
         $getFn    = $get ?? fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 8);
         $sendFn   = fn(string $m, string $p, array $f) => $send($apiKey, $m, $p, $f);
         $titles   = (array)($state['leapcrm_flag_titles'] ?? []);
@@ -242,6 +247,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
             $msg .= ' Also please check these customer details, which may have changed: '
               . implode(', ', array_slice($r['left'], 0, 10)) . '.';
           }
+          if (!$historyKnown) continue;   // logged above; no note (could repeat)
           [$fCode] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $msg]);
           if ($ok($fCode)) {
             // Handled once the "please add it" note is on the job.

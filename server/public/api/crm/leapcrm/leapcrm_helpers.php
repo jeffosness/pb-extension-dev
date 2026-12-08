@@ -588,12 +588,18 @@ function leapcrm_calls_path(string $owner): string {
  * the file exists but can't be read or parsed: callers must not treat a broken
  * history as "never called" (that would silently switch the cooldown off).
  */
-/** The Leap writes already recorded as done for one call id (see leapcrm_calls_mark_done). */
-function leapcrm_calls_done_ops(string $owner, string $callId): array {
+/**
+ * The Leap writes already recorded as done for one call id (see
+ * leapcrm_calls_mark_done). Null when the history can't be read: the caller
+ * then can't tell what was done, so it must avoid anything that would repeat.
+ */
+function leapcrm_calls_done_ops(string $owner, string $callId): ?array {
   if ($callId === '') return [];
   $path = leapcrm_calls_path($owner);
   if (!is_file($path)) return [];
-  $data = json_decode((string)@file_get_contents($path), true);
+  $raw = @file_get_contents($path);
+  $data = $raw === false ? null : json_decode($raw, true);
+  if (!is_array($data)) return null;
   $ops = is_array($data['calls'][$callId] ?? null) ? $data['calls'][$callId] : [];
   return array_values(array_filter($ops, 'is_string'));
 }
@@ -1092,8 +1098,13 @@ function leapcrm_add_customer_flag_verified(callable $get, callable $send, strin
   $after = $read();
   if ($after === null) $after = $read();   // one more try before giving up
   if ($after === null) {
-    // We can't see what the write did. Put the original record back (the
-    // last state we know was right) and report it as possible damage.
+    // We can't see what the write did. If Leap clearly rejected it (4xx),
+    // nothing changed: don't write again (that could overwrite an edit made
+    // in Leap meanwhile). Otherwise put the original record back (the last
+    // state we know was right) and report it as possible damage.
+    if ($pCode >= 400 && $pCode < 500) {
+      return $out('failed', 'write_rejected_unverified', ($lastFail ?? []) + ['http' => $pCode]);
+    }
     $send('PUT', $path, leapcrm_customer_put_fields($before, $flags));
     $restored = $read() ?? $read();
     if ($restored === null) {
