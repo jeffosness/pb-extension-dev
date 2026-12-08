@@ -394,7 +394,7 @@ final class LeapCrmCallLogTest extends TestCase
         $this->assertSame([5, 31976], array_map(fn($f) => $f['id'], $customer['flags']['data']));
         $this->assertSame('pat@example.com', $customer['email']);
         $summary = array_values(array_filter($events, fn($e) => $e[0] === 'leapcrm_call_log'))[0][1];
-        $this->assertContains('flag', $summary['done']);
+        $this->assertContains('flag:31976', $summary['done']);
         $this->assertArrayNotHasKey('dnc', leapcrm_calls_load($owner)['9400179'], 'nothing remembered on our side');
         $this->cleanup($owner);
     }
@@ -556,6 +556,47 @@ final class LeapCrmCallLogTest extends TestCase
         $this->assertSame('canvasser_type_user', leapcrm_customer_flag_write_blocker(['canvasser_type' => 'user'] + $c));
         $this->assertSame('call_center_rep_type_user', leapcrm_customer_flag_write_blocker(['call_center_rep_type' => 'user'] + $c));
         $this->assertSame('referred_by_customer', leapcrm_customer_flag_write_blocker(['referred_by_type' => 'customer'] + $c));
+    }
+
+    #[Test]
+    public function a_write_that_cannot_be_re_read_is_restored_anyway(): void
+    {
+        // Codex re-review: PUT applied, both verify reads fail -> restore from
+        // the last known-good record instead of walking away.
+        $c = $this->fakeCustomer();
+        $reads = 0; $puts = [];
+        $r = leapcrm_add_customer_flag_verified(
+            function ($p) use (&$reads, &$c) { $reads++; return ($reads === 2 || $reads === 3) ? [503, null] : [200, ['data' => $c]]; },
+            function ($m, $p, $f) use (&$puts, &$c) { $puts[] = $f['flag_ids']; $c['flags'] = ['data' => array_map(fn($i) => ['id' => (int)$i], $f['flag_ids'])]; return [200, null]; },
+            '9400179', 31976
+        );
+        $this->assertSame([['5', '31976'], ['5']], $puts, 'the write, then the restore to the original flags');
+        $this->assertSame('rolled_back', $r['result']);
+        $this->assertSame('restored_after_unverified_write', $r['step']);
+    }
+
+    #[Test]
+    public function each_flag_is_tracked_separately_on_resend(): void
+    {
+        // Codex re-review: DNC flag added, rule flag fails (its note fails too);
+        // the resend must only retry the rule flag.
+        $owner = 'm' . random_int(100000, 999999);
+        $GLOBALS['__leap_dnc'] = 31976;
+        $rules = [['statuses' => ['do not call'], 'stage_code' => '', 'add_flag_id' => 25, 'create_task' => false, 'task_due_days' => 1]];
+        $customer = $this->fakeCustomer();
+        $customer['flags']['data'][] = ['id' => 31976];   // DNC already on: 'already'
+        $customer['is_commercial'] = 0;
+        // Fail every note after the first (the call note), so flag 25's manual note fails.
+        $notes = 0;
+        $codeFor = function ($path) use (&$notes) {
+            if ($path === 'jobs/99999999/notes') { $notes++; return $notes === 1 ? 200 : 500; }
+            return 500;   // the flag-25 write fails too
+        };
+        [$sent1] = $this->runLogger('Do Not Call', $rules, $owner, [], $codeFor, $customer);
+        [$sent2] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer);
+        $paths2 = array_column($sent2, 1);
+        $this->assertSame(['customers/9400179'], $paths2, 'resend only retries the rule flag (DNC done, call note done)');
+        $this->cleanup($owner);
     }
 
     protected function tearDown(): void

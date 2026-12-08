@@ -133,7 +133,7 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   if ($dncFlag > 0 && leapcrm_status_is_dnc($status)) $flagsToAdd[] = $dncFlag;
   if ($rule !== null && (int)($rule['add_flag_id'] ?? 0) > 0) $flagsToAdd[] = (int)$rule['add_flag_id'];
   $flagsToAdd = array_values(array_unique($flagsToAdd));
-  if ($flagsToAdd) $todo[] = 'flag';
+  foreach ($flagsToAdd as $fid) $todo[] = 'flag:' . $fid;   // tracked per flag
   $todo = array_values(array_diff($todo, $alreadyDone));
   if ($isRepeat && !$todo) {
     api_log('leapcrm_call_log.skip', ['client_id_hash' => $cidHash, 'reason' => 'duplicate_call', 'call_id' => $callId]);
@@ -187,49 +187,73 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
   // everything, re-reads, and puts the original back if anything else
   // changed. If a flag can't be added safely, a note on the job asks for it
   // by hand, so the request is never lost (nothing is remembered on our side).
-  // One flag step per customer at a time (a PB resend can overlap).
-  if (in_array('flag', $todo, true)) {
-    $flagOk = true;
-    $lock = null;
-    if ($customerId !== '') {
-      $lock = @fopen(dirname(leapcrm_calls_path($owner)) . '/flaglock_' . preg_replace('/[^0-9A-Za-z_-]/', '', $customerId) . '.lock', 'c');
-      if ($lock !== false) { @chmod(stream_get_meta_data($lock)['uri'], 0600); @flock($lock, LOCK_EX); }
+  //
+  // Concurrency: one flag step per customer at a time (file lock). Without
+  // the lock we don't write at all (two whole-record writes could undo each
+  // other); a resend retries. Each flag is tracked separately ('flag:<id>'),
+  // re-checked AFTER taking the lock and saved before releasing it, so an
+  // overlapping or later resend never repeats a write or a note.
+  $flagTodo = array_values(array_filter($todo, fn($op) => strpos($op, 'flag:') === 0));
+  if ($flagTodo) {
+    $lock = false;
+    if ($customerId !== '' && $callKey !== '') {
+      $lockPath = dirname(leapcrm_calls_path($owner)) . '/flaglock_' . preg_replace('/[^0-9A-Za-z_-]/', '', $customerId) . '.lock';
+      $lock = @fopen($lockPath, 'c');
+      if ($lock !== false && !@flock($lock, LOCK_EX)) { fclose($lock); $lock = false; }
+      if ($lock !== false) @chmod($lockPath, 0600);
     }
-    $getFn  = $get ?? fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 8);
-    $sendFn = fn(string $m, string $p, array $f) => $send($apiKey, $m, $p, $f);
-    $titles = (array)($state['leapcrm_flag_titles'] ?? []);
-    foreach ($flagsToAdd as $flagId) {
-      $r = $customerId !== ''
-        ? leapcrm_add_customer_flag_verified($getFn, $sendFn, $customerId, $flagId)
-        : ['result' => 'failed', 'step' => 'no_customer', 'changed' => [], 'left' => [], 'http' => null, 'provider_msg' => null];
-      if (in_array($r['result'], ['added', 'already'], true)) continue;
-
-      $incomplete = $r['result'] === 'restore_incomplete';
-      api_log($incomplete ? 'leapcrm_call_log.flag_restore_incomplete' : 'leapcrm_call_log.flag_error', [
-        'client_id_hash' => $cidHash,
-        'call_id'        => $callId,
-        'flag_id'        => $flagId,
-        'result'         => $r['result'],
-        'step'           => $r['step'],
-        'changed_fields' => array_slice($r['changed'], 0, 20),   // field names only
-        'left_fields'    => array_slice($r['left'], 0, 20),
-        'status'         => $r['http'],
-        'provider_msg'   => $r['provider_msg'],
+    if ($lock === false) {
+      api_log('leapcrm_call_log.flag_error', [
+        'client_id_hash' => $cidHash, 'call_id' => $callId,
+        'result' => 'skipped', 'step' => $customerId === '' ? 'no_customer' : ($callKey === '' ? 'no_call_id' : 'lock_unavailable'),
       ]);
-      $title = isset($titles[$flagId]) ? 'the "' . $titles[$flagId] . '" flag' : 'a flag';
-      $msg = 'PhoneBurner: this call was marked "' . $status . '", but ' . $title
-        . ' could not be added to the customer automatically. Please add it in Leap.';
-      if ($incomplete) {
-        $msg .= ' Also please check these customer details, which may have changed: '
-          . implode(', ', array_slice($r['left'], 0, 10)) . '.';
+    } else {
+      try {
+        $doneNow  = leapcrm_calls_done_ops($owner, $callKey);
+        $getFn    = $get ?? fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 8);
+        $sendFn   = fn(string $m, string $p, array $f) => $send($apiKey, $m, $p, $f);
+        $titles   = (array)($state['leapcrm_flag_titles'] ?? []);
+        foreach ($flagTodo as $op) {
+          if (in_array($op, $doneNow, true)) continue;   // an overlapping delivery already did it
+          $flagId = (int)substr($op, 5);
+          $r = leapcrm_add_customer_flag_verified($getFn, $sendFn, $customerId, $flagId);
+          if (in_array($r['result'], ['added', 'already'], true)) {
+            $done[] = $op;
+            leapcrm_calls_mark_done($owner, $callKey, [$op], time());
+            continue;
+          }
+
+          $damage = in_array($r['result'], ['restore_incomplete'], true);
+          api_log($damage ? 'leapcrm_call_log.flag_restore_incomplete' : 'leapcrm_call_log.flag_error', [
+            'client_id_hash' => $cidHash,
+            'call_id'        => $callId,
+            'flag_id'        => $flagId,
+            'result'         => $r['result'],
+            'step'           => $r['step'],
+            'changed_fields' => array_slice($r['changed'], 0, 20),   // field names only
+            'left_fields'    => array_slice($r['left'], 0, 20),
+            'status'         => $r['http'],
+            'provider_msg'   => $r['provider_msg'],
+          ]);
+          $title = isset($titles[$flagId]) ? 'the "' . $titles[$flagId] . '" flag' : 'a flag';
+          $msg = 'PhoneBurner: this call was marked "' . $status . '", but ' . $title
+            . ' could not be added to the customer automatically. Please add it in Leap.';
+          if ($damage) {
+            $msg .= ' Also please check these customer details, which may have changed: '
+              . implode(', ', array_slice($r['left'], 0, 10)) . '.';
+          }
+          [$fCode] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $msg]);
+          if ($ok($fCode)) {
+            // Handled once the "please add it" note is on the job.
+            $done[] = $op;
+            leapcrm_calls_mark_done($owner, $callKey, [$op], time());
+          }
+        }
+      } finally {
+        @flock($lock, LOCK_UN);
+        fclose($lock);
       }
-      [$fCode] = $send($apiKey, 'POST', 'jobs/' . rawurlencode($jobId) . '/notes', ['note' => $msg]);
-      if (!$ok($fCode)) $flagOk = false;
     }
-    if ($lock) { @flock($lock, LOCK_UN); fclose($lock); }
-    // Handled once every flag was added or its "please add it" note posted,
-    // so a resend of this call doesn't repeat it.
-    if ($flagOk) $done[] = 'flag';
   }
 
   // Remember what succeeded (incl. the flag step) so a resend of this call

@@ -588,6 +588,16 @@ function leapcrm_calls_path(string $owner): string {
  * the file exists but can't be read or parsed: callers must not treat a broken
  * history as "never called" (that would silently switch the cooldown off).
  */
+/** The Leap writes already recorded as done for one call id (see leapcrm_calls_mark_done). */
+function leapcrm_calls_done_ops(string $owner, string $callId): array {
+  if ($callId === '') return [];
+  $path = leapcrm_calls_path($owner);
+  if (!is_file($path)) return [];
+  $data = json_decode((string)@file_get_contents($path), true);
+  $ops = is_array($data['calls'][$callId] ?? null) ? $data['calls'][$callId] : [];
+  return array_values(array_filter($ops, 'is_string'));
+}
+
 function leapcrm_calls_load(string $owner): ?array {
   $path = leapcrm_calls_path($owner);
   if (!is_file($path)) return [];
@@ -1082,7 +1092,18 @@ function leapcrm_add_customer_flag_verified(callable $get, callable $send, strin
   $after = $read();
   if ($after === null) $after = $read();   // one more try before giving up
   if ($after === null) {
-    return $out('failed', 'verify_read_unknown_state', ($lastFail ?? []) + ['changed' => ['(could not re-read after write)']]);
+    // We can't see what the write did. Put the original record back (the
+    // last state we know was right) and report it as possible damage.
+    $send('PUT', $path, leapcrm_customer_put_fields($before, $flags));
+    $restored = $read() ?? $read();
+    if ($restored === null) {
+      return $out('restore_incomplete', 'unverified', ($lastFail ?? []) + ['changed' => ['(could not re-read after write)'], 'left' => ['(could not re-read after restore)']]);
+    }
+    $left = leapcrm_customer_changes($before, $restored);
+    if ($sortIds(leapcrm_customer_flag_ids($restored)) !== $sortIds($flags)) $left[] = 'flags';
+    return $left
+      ? $out('restore_incomplete', 'restore_after_unverified_write', ['changed' => ['(could not re-read after write)'], 'left' => $left])
+      : $out('rolled_back', 'restored_after_unverified_write', ['changed' => ['(could not re-read after write)']]);
   }
 
   $changed = leapcrm_customer_changes($before, $after);
