@@ -442,6 +442,31 @@ final class LeapCrmCallLogTest extends TestCase
         $this->assertSame(['result' => 'failed', 'changed' => [], 'step' => 'write'], $r);
     }
 
+    #[Test]
+    public function phone_extensions_are_resent(): void
+    {
+        // Codex review: dropping ext would lose it on the write AND the restore.
+        $c = $this->fakeCustomer();
+        $c['phones']['data'][] = ['label' => 'office', 'number' => '5559990000', 'ext' => '123'];
+        $f = leapcrm_customer_put_fields($c, [5]);
+        $this->assertSame(['label' => 'office', 'number' => '5559990000', 'ext' => '123'], $f['phones'][1]);
+        $this->assertArrayNotHasKey('ext', $f['phones'][0], 'empty ext not sent');
+    }
+
+    #[Test]
+    public function a_resent_call_does_not_post_the_manual_flag_note_twice(): void
+    {
+        // Codex review: the flag step's result must be saved after it runs.
+        $owner = 'm' . random_int(100000, 999999);
+        $rules = leapcrm_result_rules_normalize(null, $this->stages, $this->flags);
+        $customer = $this->fakeCustomer();
+        [$sent1] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer, true);
+        $this->assertCount(2, array_filter(array_column($sent1, 1), fn($p) => $p === 'jobs/99999999/notes'));
+        [$sent2] = $this->runLogger('Do Not Call', $rules, $owner, [], null, $customer, true);
+        $this->assertSame([], $sent2, 'note and flag step both already done');
+        $this->cleanup($owner);
+    }
+
     private function cleanup(string $owner): void
     {
         @unlink(leapcrm_calls_path($owner));

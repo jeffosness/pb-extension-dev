@@ -173,10 +173,6 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
     if ($ok($tCode)) $done[] = 'task'; else $logFail('task', $tInfo, $tJson);
   }
 
-  if ($done && $callKey !== '') {
-    try { leapcrm_calls_mark_done($owner, $callKey, $done, time()); } catch (\Throwable $e) { /* logged below via done[] */ }
-  }
-
   // 5. Customer flag (e.g. DNC on "Do Not Call"). Leap only allows
   // whole-record customer writes, so this reads, re-sends everything with the
   // flag added, and verifies; anything else changing is undone at once. If the
@@ -212,6 +208,12 @@ function leapcrm_log_call(array $state, array $payload, array $lastCall, string 
       // doesn't post it again.
       if ($ok($fCode)) $done[] = 'flag';
     }
+  }
+
+  // Remember what succeeded (incl. the flag step) so a resend of this call
+  // only retries what didn't.
+  if ($done && $callKey !== '') {
+    try { leapcrm_calls_mark_done($owner, $callKey, $done, time()); } catch (\Throwable $e) { /* logged below via done[] */ }
   }
 
   api_log('leapcrm_call_log', [

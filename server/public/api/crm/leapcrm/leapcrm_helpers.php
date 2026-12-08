@@ -916,7 +916,11 @@ function leapcrm_customer_put_fields(array $c, array $flagIds): array {
   $f['phones'] = [];
   foreach (is_array($phones) ? $phones : [] as $p) {
     if (!is_array($p)) continue;
-    $f['phones'][] = ['label' => $str($p['label'] ?? 'phone'), 'number' => $str($p['number'] ?? '')];
+    $phone = ['label' => $str($p['label'] ?? 'phone'), 'number' => $str($p['number'] ?? '')];
+    // Extensions must be re-sent too (verified: PUT accepts phones[i][ext]),
+    // or the write AND the restore would both drop them.
+    if (($p['ext'] ?? null) !== null && $p['ext'] !== '') $phone['ext'] = $str($p['ext']);
+    $f['phones'][] = $phone;
   }
 
   $addrKeys = ['address', 'address_line_1', 'city', 'state_id', 'country_id', 'zip', 'lat', 'long'];
