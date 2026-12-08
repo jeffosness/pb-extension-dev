@@ -91,4 +91,6 @@ api_ok_flat([
   'flags'  => $flags,
   'users'  => $users,
   'prefs'  => $prefs,
+  // "How many leads" choices (server-driven: change here, no release needed).
+  'lead_limits' => LEAPCRM_LEAD_LIMITS,
 ]);
