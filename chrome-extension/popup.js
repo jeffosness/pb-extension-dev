@@ -718,14 +718,14 @@ function agencyzoomL3Enabled() {
   return true;
 }
 
-// Leap CRM (L3, GH #292) feature gate. DEV ONLY during the pilot. TO LAUNCH:
-// change to `return true` together with leapcrmEnabled() in background.js and
-// removing devOnly from the leapcrm entry in crm_config.js.
+// Leap CRM (L3, GH #292) feature gate. Launched to all customers after the
+// live pilot; kept named (with leapcrmEnabled() in background.js) so it can be
+// switched off without a revert.
 function leapcrmEnabled() {
-  return POPUP_ENV === "dev";
+  return true;
 }
 
-// True only on a Leap page in dev (background.js resolves jobprogress.com to
+// True only on a Leap page (background.js resolves jobprogress.com to
 // "leapcrm" only while leapcrmEnabled() is on).
 function isLeapcrmL3(ctx) {
   return !!(leapcrmEnabled() && ctx && ctx.crmId === "leapcrm" && ctx.level === 3);
@@ -923,7 +923,7 @@ function applyContextVisibility(ctx, pbConnected) {
 
   // Leap CRM (GH #292). Connect card until connected; then the dial card on
   // any Leap page (launch is from a stage, not a page selection) and the
-  // settings card. Only ever true in dev (leapcrmEnabled).
+  // settings card (leapcrmEnabled).
   const isLeap = isLeapcrmL3(ctx);
   setVisible($("leapcrm-connect-card"), isLeap && !LEAPCRM_STATE.connected);
   setVisible($("leapcrm-dial-card"), isLeap && LEAPCRM_STATE.connected);

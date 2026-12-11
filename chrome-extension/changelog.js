@@ -16,6 +16,15 @@
 //   }
 
 const PB_CHANGELOG = {
+  "0.9.1": {
+    title: "What's New in v0.9.1",
+    items: [
+      "Leap CRM: open the popup on any Leap page and connect with an API key from your Leap admin (Settings > Developer > Generate Token)",
+      "Leap CRM: pick a workflow stage and dial its newest leads first, 25 to 500 at a time, optionally only customers with a flag you choose",
+      "Leap CRM: customers with your Do Not Call flag, lost jobs, and anyone you called recently or too many times are skipped (set the window and limit in Settings)",
+      "Leap CRM: every call adds a note to the job, and you can choose results that move the job to a stage, add a flag or create a follow-up task. Do Not Call adds your DNC flag in Leap"
+    ]
+  },
   "0.9.0": {
     title: "What's New in v0.9.0",
     items: [

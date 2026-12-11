@@ -41,7 +41,7 @@ Pick contacts from any list, saved segment, or task queue and start dialing inst
 
 • Select records on any CRM list view and launch
 • Pick a saved HubSpot list and dial up to 500 contacts or companies at once
-• Dial straight from your HubSpot Task Queue or your AgencyZoom Tasks or Leads list — turn your to-do list into a power session
+• Dial straight from your HubSpot Task Queue, your AgencyZoom Tasks or Leads list, or a Leap CRM workflow stage — turn your to-do list into a power session
 
 🔹 Click-to-call for one-off calls
 A PhoneBurner flame icon sits next to phone numbers on your records, lists, and tasks. Click it to place — and log — a single call in seconds, perfect for quick follow-ups when you don't need a full session.
@@ -71,6 +71,8 @@ The essentials by CRM:
 
 🔹 AgencyZoom — Launch from your Tasks list or Leads list, with each lead's secondary phone included. Every call closes the lead's oldest open call task with the result, call time, recording link and your notes, and AI summaries and transcripts are added to the same task. Click-to-call sits next to phone numbers on the Leads list, Pipeline, Tasks list and lead pages. Connect once with your AgencyZoom login.
 
+🔹 Leap CRM — Pick a workflow stage (like Lead) and dial its newest leads first, 25 to 500 at a time, optionally only customers with a flag you choose. Customers with your Do Not Call flag, lost jobs, and anyone you called recently or have called too many times are skipped, with the window and limit set by you. Every call adds a note to the job with your name, the result and your notes, and you can have specific results move the job to a stage, add a flag or create a follow-up task. Marking a call Do Not Call adds your DNC flag in Leap. Connect with an API key from your Leap admin.
+
 🔹 Salesforce — Optimized page reading handles Salesforce list views. Select records and launch just like the API-integrated CRMs above; call logging happens inside PhoneBurner.
 
 🔹 Pipedrive — Same optimized page-reading tier. List-view selection launches directly into a PhoneBurner session.
@@ -81,6 +83,7 @@ The essentials by CRM:
 • Account executives running weekly dial days from list segments
 • Recruiters working candidate outreach out of HubSpot or Close
 • Insurance agencies working AgencyZoom task and lead lists
+• Home improvement teams working new leads out of Leap CRM
 • Sales ops leaders replacing copy-paste workflows with a one-click launch from their team's existing lists and task queues
 • Teams on niche or industry-specific CRMs where a purpose-built integration doesn't exist — the generic list scanner turns your existing CRM into a launchpad without a custom build
 
@@ -119,7 +122,7 @@ Which CRMs does this work with?
 See the per-CRM sections above for the exact depth of integration on each supported platform. In short: several major sales CRMs get deep API-based integrations, a middle tier of CRMs gets optimized page reading, and a generic list scanner covers everything else with a checkbox-based list view. If your CRM has selectable rows, there's a strong chance the extension works — install and try.
 
 Does it log calls back to my CRM automatically?
-It depends on the CRM. Close logs calls as activities on the lead, including notes and recording links. Apollo.io logs sequence-task completions. Forth records the call in the contact's Call History. AgencyZoom closes the lead's oldest open call task (or adds a completed Call task) with the result, notes, recording link, and AI summary and transcript. HubSpot uses PhoneBurner's official HubSpot integration (available in your PhoneBurner account settings) for logging — this extension focuses on launching sessions and keeping your CRM in sync while you dial. For any other CRM, calls log inside PhoneBurner itself.
+It depends on the CRM. Close logs calls as activities on the lead, including notes and recording links. Apollo.io logs sequence-task completions. Forth records the call in the contact's Call History. AgencyZoom closes the lead's oldest open call task (or adds a completed Call task) with the result, notes, recording link, and AI summary and transcript. Leap CRM adds a note to the job, and can move the job to a stage, add a flag or create a follow-up task based on the call result. HubSpot uses PhoneBurner's official HubSpot integration (available in your PhoneBurner account settings) for logging — this extension focuses on launching sessions and keeping your CRM in sync while you dial. For any other CRM, calls log inside PhoneBurner itself.
 
 Does the extension read my CRM data in the background?
 No. All data reading happens only when you explicitly click a button — either to launch a dial session or to place a click-to-call. No passive scraping, no background monitoring, no browsing analytics.
@@ -135,20 +138,20 @@ Generic list scanning works on many CRM websites without connection. But the dee
 
 📌 Good To Know
 
-• The deeper integrations ask you to connect that CRM once — via OAuth for most, an API Key ID + Secret from your admin where OAuth isn't available, or your AgencyZoom email and password for AgencyZoom
+• The deeper integrations ask you to connect that CRM once — via OAuth for most, an API key from your admin where OAuth isn't available (Forth and Leap CRM), or your AgencyZoom email and password for AgencyZoom
 • Other CRMs are supported through optimized page reading when an API isn't available, or generic list scanning for anything else
 • Dial sessions support up to 500 contacts
 • Features vary slightly by CRM
 
-🆕 What's New in v0.9.0
+🆕 What's New in v0.9.1
 
-🛡️ AgencyZoom is now a full integration. Connect your AgencyZoom login once, and every call is logged for you: the lead's oldest open call task is closed with the result, call time, recording link and your notes.
+🏠 Leap CRM is now a full integration. Connect with an API key from your Leap admin, pick a workflow stage, and dial its newest leads first.
 
-📝 AI call summaries and transcripts are added to the same AgencyZoom task (requires PhoneBurner call recording and transcription).
+🚫 Leads are skipped when the customer has your Do Not Call flag, the job is lost, or you called them recently or too many times. You set the window and the limit.
 
-📞 Click-to-call next to phone numbers on the AgencyZoom Leads list, Pipeline, Tasks list and lead pages.
+📝 Every call adds a note to the lead's job in Leap with your name, the result and your notes. Choose results that move the job to a stage, add a flag or create a follow-up task.
 
-☎️ Launch from the AgencyZoom Leads list or Tasks list, and each lead's secondary phone number comes along too.
+☎️ Marking a call Do Not Call adds your DNC flag to the customer in Leap, so nobody on your team dials them again.
 <!-- PASTE END -->
 
 ---
@@ -165,7 +168,7 @@ Generic list scanning works on many CRM websites without connection. But the dee
 
 ## Single purpose description
 
-> PhoneBurner Dial Session Companion enables PhoneBurner subscribers to start a PhoneBurner power-dialer session directly from supported CRM web pages (HubSpot, Close, Apollo, Forth, Salesforce, Pipedrive, AgencyZoom, and generic-level support for Zoho CRM, monday.com, and other Chromium-compatible CRM sites). When the user explicitly clicks "Launch Dial Session," the extension reads the user's selected contacts from the active CRM page and sends them to PhoneBurner's backend. While a dial session is active, the extension displays a real-time "Follow" overlay on the CRM page showing the current call, live session statistics, and auto-navigating the CRM tab to the contact being dialed. Every action is user-initiated — the extension does not run silently or collect data passively. This is the extension's only function.
+> PhoneBurner Dial Session Companion enables PhoneBurner subscribers to start a PhoneBurner power-dialer session directly from supported CRM web pages (HubSpot, Close, Apollo, Forth, AgencyZoom, Leap CRM, Salesforce, Pipedrive, and generic-level support for Zoho CRM, monday.com, and other Chromium-compatible CRM sites). When the user explicitly clicks "Launch Dial Session," the extension reads the user's selected contacts from the active CRM page and sends them to PhoneBurner's backend. While a dial session is active, the extension displays a real-time "Follow" overlay on the CRM page showing the current call, live session statistics, and moving the CRM tab to the contact being dialed. Every action is user-initiated — the extension does not run silently or collect data passively. This is the extension's only function.
 
 ---
 
@@ -179,7 +182,7 @@ These match the `permissions` and `host_permissions` arrays in `manifest.json`.
 
 ### `activeTab`
 
-> The `activeTab` permission lets the extension read the URL of the currently focused tab so it can detect whether the user is on a supported CRM (HubSpot, Close, Apollo, Forth, Salesforce, Pipedrive, AgencyZoom, and other supported CRM sites) when they open the popup. This determines which "Launch Dial Session" controls appear. Combined with `scripting`, it allows the extension to inject content scripts on the active tab only when the user explicitly invokes the extension — never silently in the background.
+> The `activeTab` permission lets the extension read the URL of the currently focused tab so it can detect whether the user is on a supported CRM (HubSpot, Close, Apollo, Forth, AgencyZoom, Leap CRM, Salesforce, Pipedrive, and other supported CRM sites) when they open the popup. This determines which "Launch Dial Session" controls appear. Combined with `scripting`, it allows the extension to inject content scripts on the active tab only when the user explicitly invokes the extension — never silently in the background.
 
 ### `scripting`
 
@@ -220,7 +223,7 @@ What user data does the extension collect, now or in the future? Check the boxes
 | Category | Collect? | Why / What |
 |---|---|---|
 | Personally identifiable information | ✅ Yes | Names, phone numbers, email addresses and mailing addresses read from the CRM on user invocation, sent to PhoneBurner to populate the dial session |
-| Authentication information | ✅ Yes | The user enters their PhoneBurner Personal Access Token in the popup; it's transmitted to PhoneBurner's backend (not stored in browser storage). OAuth tokens for HubSpot/Close/Apollo flow through the extension during the auth handshake but are stored server-side. |
+| Authentication information | ✅ Yes | The user enters their PhoneBurner Personal Access Token in the popup; it's transmitted to PhoneBurner's backend (not stored in browser storage). OAuth tokens for HubSpot/Close/Apollo flow through the extension during the auth handshake but are stored server-side. API keys the user pastes for Forth and Leap CRM are sent to PhoneBurner's backend and stored there, not in the browser. |
 | Website content | ✅ Yes | The content script reads selected record data from the CRM page DOM on user invocation |
 | Health information | ❌ No | |
 | Financial and payment information | ❌ No | |

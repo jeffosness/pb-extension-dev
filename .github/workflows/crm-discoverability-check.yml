@@ -55,9 +55,8 @@ jobs:
           # Add ids here with a comment if we ever need an exception.
           # (Forth was here while dev-gated; removed at its v0.8.7 launch — it
           #  now appears on both customer surfaces. See GH #207.)
-          # leapcrm: devOnly while piloted with one customer (GH #292). REMOVE
-          #   at launch, when Leap CRM is added to STORE_LISTING.md + index.html.
-          SKIP_IDS=(leapcrm)
+          # (leapcrm was here during its one-customer pilot; removed at launch, GH #292.)
+          SKIP_IDS=()
 
           # Extract (id, displayName) pairs from crm_config.js.
           # crm_config.js format is a JS array of objects with `id: "..."` and

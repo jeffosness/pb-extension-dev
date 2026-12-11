@@ -74,13 +74,11 @@ function forthEnabled() {
   return true;
 }
 
-// Leap CRM (L3, GH #292) feature gate. DEV ONLY while we pilot it with one
-// customer on an unpacked build pointed at the dev backend. TO LAUNCH: once the
-// prod backend has the leapcrm server code (prod tag), change this to
-// `return true`, flip leapcrmEnabled() in popup.js, and remove devOnly from the
-// leapcrm entry in crm_config.js.
+// Leap CRM (L3, GH #292) feature gate. Launched to all customers after the
+// live pilot (it was `CURRENT_ENV === "dev"`). Kept as a named gate, together
+// with leapcrmEnabled() in popup.js, so it can be switched off without a revert.
 function leapcrmEnabled() {
-  return CURRENT_ENV === "dev";
+  return true;
 }
 
 // Per-user toggle for the in-page pill. Default true. The popup writes this
@@ -402,7 +400,7 @@ function detectCrmFromUrl(tabUrl) {
   // Leap CRM (L3, GH #292). Hash-routed app: a job page is
   // /#/customer-jobs/{customerId}/job/{jobId}/... on app.jobprogress.com.
   // Launching is from a workflow stage (server-side list), so every Leap page
-  // can launch; recordId is only used for follow-me. Gated like Forth was.
+  // can launch; recordId is only used for follow-me.
   if (host.includes("jobprogress.com")) {
     if (!leapcrmEnabled()) {
       return { host, path, crmId: "generic", crmName: host, level: 1 };
@@ -1488,7 +1486,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
         const leapTab = (tabs || []).find((t) => (t.url || "").includes("jobprogress.com"));
         if (!leapTab || !leapTab.id) {
-          return sendResponse({ ok: false, error: "Open Leap (app.jobprogress.com) in this tab, then launch." });
+          return sendResponse({ ok: false, error: "Open Leap in this tab, then launch." });
         }
 
         await ensureContentScript(leapTab.id);
