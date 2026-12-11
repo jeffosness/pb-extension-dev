@@ -383,26 +383,56 @@ final class LeapCrmSelectTest extends TestCase
         $asked = [];
         $get = function (string $p) use (&$asked) {
             $asked[] = $p;
-            return [200, ['data' => [['id' => 1], ['id' => 3]]]];   // job 2 is lost
+            return [200, ['data' => [['id' => 1], ['id' => 3]]], '', []];   // job 2 is lost
         };
-        $this->assertSame(['1' => true, '3' => true], leapcrm_active_job_ids($get, [1, 2, 3, 2]));
+        $r = leapcrm_active_job_ids($get, [1, 2, 3, 2]);
+        $this->assertSame(['1' => true, '3' => true], $r['active']);
+        $this->assertSame(['1' => true, '2' => true, '3' => true], $r['checked']);
+        $this->assertNull($r['stopped']);
         $this->assertSame(['jobs?job_ids[]=1&job_ids[]=2&job_ids[]=3&limit=100'], $asked, 'deduped, one request');
     }
 
     #[Test]
-    public function the_active_check_asks_100_at_a_time_and_fails_closed(): void
+    public function the_active_check_asks_100_at_a_time_and_keeps_the_failure(): void
     {
         $calls = 0;
         $ok = function (string $p) use (&$calls) {
             $calls++;
             preg_match_all('/job_ids\[\]=(\d+)/', $p, $m);
-            return [200, ['data' => array_map(fn($i) => ['id' => (int)$i], $m[1])]];
+            return [200, ['data' => array_map(fn($i) => ['id' => (int)$i], $m[1])], '', []];
         };
-        $this->assertCount(150, leapcrm_active_job_ids($ok, range(1, 150)));
+        $this->assertCount(150, leapcrm_active_job_ids($ok, range(1, 150))['active']);
         $this->assertSame(2, $calls);
-        // Any failed request: null, so the launch dials nobody rather than unchecked leads.
-        $this->assertNull(leapcrm_active_job_ids(fn($p) => [429, null], [1]));
-        $this->assertNull(leapcrm_active_job_ids(fn($p) => [200, ['message' => 'odd']], [1]));
+        // A failed request: nothing after it counts as checked, and Leap's answer is kept for the log.
+        $r = leapcrm_active_job_ids(fn($p) => [429, ['message' => 'Too Many Attempts.'], '', ['http_code' => 429]], [1]);
+        $this->assertSame([], $r['checked']);
+        $this->assertSame('leap_error', $r['stopped']);
+        $this->assertSame(429, $r['fail'][0]);
+        $this->assertSame('Too Many Attempts.', $r['fail'][1]['message']);
+        $odd = leapcrm_active_job_ids(fn($p) => [200, ['message' => 'odd'], '', []], [1]);
+        $this->assertSame('leap_error', $odd['stopped']);
+        // Second chunk fails: the first chunk's answers stand.
+        $n = 0;
+        $half = function (string $p) use (&$n, $ok) { return ++$n === 1 ? $ok($p) : [500, null, '', []]; };
+        $r = leapcrm_active_job_ids($half, range(1, 150));
+        $this->assertCount(100, $r['checked']);
+        $this->assertSame('leap_error', $r['stopped']);
+    }
+
+    #[Test]
+    public function the_active_check_stops_at_the_deadline_but_always_asks_once(): void
+    {
+        $calls = 0;
+        $get = function (string $p) use (&$calls) {
+            $calls++;
+            preg_match_all('/job_ids\[\]=(\d+)/', $p, $m);
+            return [200, ['data' => array_map(fn($i) => ['id' => (int)$i], $m[1])], '', []];
+        };
+        $r = leapcrm_active_job_ids($get, range(1, 250), microtime(true) - 1);
+        $this->assertSame(1, $calls, 'first batch even past the deadline, then stop');
+        $this->assertCount(100, $r['checked']);
+        $this->assertArrayHasKey('1', $r['checked'], 'in the order given (newest first)');
+        $this->assertSame('time_budget', $r['stopped']);
     }
 
     #[Test]
