@@ -868,9 +868,9 @@ Keep these answers in sync:
 **Current Privacy Stance:**
 
 - ✅ Collect: CRM contact data (name, phone, email) for dial session creation
-- ✅ Store server-side: PhoneBurner PAT + the tokens for every connected L3 CRM: OAuth tokens (HubSpot, Close, Apollo), Forth's API key pair, and AgencyZoom's access/refresh tokens (never the AgencyZoom password). See `TOKENS_DIR/{provider}/` for the live set. Tokens stored outside webroot with 0600 permissions; not transmitted to third parties.
+- ✅ Store server-side: PhoneBurner PAT + the tokens for every connected L3 CRM: OAuth tokens (HubSpot, Close, Apollo), Forth's API key pair, Leap CRM's API key, and AgencyZoom's access/refresh tokens (never the AgencyZoom password). See `TOKENS_DIR/{provider}/` for the live set. Tokens stored outside webroot with 0600 permissions; not transmitted to third parties.
 - ❌ Sell or share: No data sold or shared with third parties
-- ✅ Data retention: Session files (contacts_map plus raw PB webhook payloads: names, phones, emails, addresses, call notes) deleted within 7 days of last activity by the repo-managed cron (`scripts/cron/pb-extension.cron.tmpl`); logs rotated after 90 days. Keep this, `privacy.html`, and the KB "Can I delete my data?" answer in sync.
+- ✅ Data retention: Session files (contacts_map plus raw PB webhook payloads: names, phones, emails, addresses, call notes) deleted within 7 days of last activity by the repo-managed cron (`scripts/cron/pb-extension.cron.tmpl`); logs rotated after 90 days. Leap CRM call history (per PB user: Leap customer ids, last-call time, attempt count, completed write names; no PII) is pruned 180 days after the last call to each customer. Keep this, `privacy.html`, and the KB "Can I delete my data?" answer in sync.
 - ✅ Data transmission: Only to PhoneBurner API and CRM APIs (user-initiated)
 
 ### Review Response Template

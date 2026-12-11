@@ -69,14 +69,12 @@ const CRM_REGISTRY = [
   },
   {
     // Leap CRM (home improvement; was JobProgress, still served from
-    // app.jobprogress.com). L3, API-key integration, GH #292. devOnly until the
-    // live pilot passes: TO LAUNCH, remove devOnly here AND flip
-    // leapcrmEnabled() in background.js and popup.js to return true.
+    // app.jobprogress.com and www.jobprogress.com/app). L3, API-key integration,
+    // GH #292. Launched to all customers after the live pilot; devOnly removed.
     id: "leapcrm",
     displayName: "Leap CRM",
     level: 3,
     hostMatch: "jobprogress.com",
-    devOnly: true,
     // Hash-routed app: a job lives at /#/customer-jobs/{customerId}/job/{jobId}/overview.
     hashRouting: true,
     // The record is the JOB: tabs inside it (overview, notes, …) change the

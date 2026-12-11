@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PhoneBurner Dial Session Companion",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Start PhoneBurner dial sessions from your CRM lists and tasks, click to call any number, and log calls to supported CRMs.",
   "icons": {
     "16": "icons/icon-16.png",

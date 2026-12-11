@@ -17,7 +17,7 @@
 
 ## What the Extension Does (1-line summary)
 
-It lets a PhoneBurner customer start a PhoneBurner dial session directly from a CRM (HubSpot, Close, Apollo, Forth, Salesforce, Pipedrive) without exporting CSVs, and shows a "Follow" widget on the CRM page that tracks the live call and auto-navigates to the active contact's record.
+It lets a PhoneBurner customer start a PhoneBurner dial session directly from a CRM (HubSpot, Close, Apollo, Forth, AgencyZoom, Leap CRM, Salesforce, Pipedrive) without exporting CSVs, and shows a "Follow" widget on the CRM page that tracks the live call and opens the active contact's record.
 
 **Requires:** An active PhoneBurner account. Sign up at https://phoneburner.biz/
 
@@ -33,13 +33,14 @@ The extension supports two integration levels. The level determines which featur
 | Close | 3 (Full API) | OAuth | Selection (Contacts and Leads) |
 | Apollo.io | 3 (Full API) | OAuth | People Selection, Sequence Call Tasks |
 | Forth CRM | 3 (Full API) | API Key (Key ID + Secret) | Selection (contact list), Single Record |
+| Leap CRM | 3 (Full API) | API Key (from a Leap admin) | Workflow stage, newest leads first |
 | Salesforce | 2 (Optimized) | None (scrapes page) | Selected rows only (must check at least one) |
 | Pipedrive | 2 (Optimized) | None (scrapes page) | All visible person rows on the Persons list |
 
 **Other CRMs (e.g., Zoho, monday.com):** Not supported by this extension. PhoneBurner has separate integrations for those — point customers to https://www.phoneburner.com/integrations or their PhoneBurner admin's integrations page.
 
 **Key differences:**
-- **Level 3** integrations fetch data via the CRM's API (OAuth for HubSpot/Close/Apollo, an API key for Forth). They support call logging back to the CRM (Close, Apollo, Forth). They are the most reliable.
+- **Level 3** integrations fetch data via the CRM's API (OAuth for HubSpot/Close/Apollo, an API key for Forth and Leap CRM). They support call logging back to the CRM (Close, Apollo, Forth, Leap CRM). They are the most reliable.
 - **Level 2** reads contact info from the page DOM. Customers must be on a list view with visible contacts. Quality depends on the CRM's page layout.
 
 ---
@@ -75,6 +76,7 @@ The extension supports two integration levels. The level determines which featur
 | "Can I use AgencyZoom?" / "AgencyZoom calls not logging" / "Which task got closed?" / "AgencyZoom click-to-call" / "Multiple tasks per lead" | [AgencyZoom](#26-agencyzoom) |
 | "Can I use Forth?" / "Connect Forth" / "Forth API key / Key ID / Secret" / "Where do I get Forth credentials" | [Forth CRM](#27-forth-crm) |
 | "Forth calls/notes not logging" / "Forth click-to-call wrong number" / "Forth cell vs home number" | [Forth CRM](#27-forth-crm) |
+| "Can I use Leap?" / "Connect Leap" / "Where do I put the Leap API key" / "Leap shows more leads than the extension" / "Lost jobs" / "DNC flag in Leap" | [Leap CRM](#30-leap-crm) |
 | "HubSpot phone overwritten" / "Phone field changed in HubSpot" | [HubSpot Data Sync conflict](#19-hubspot-data-sync-conflict) |
 | "Address didn't come over" / "Wrong address in PhoneBurner" / "PhoneBurner address got overwritten" | [Contact address in PhoneBurner](#28-contact-address-in-phoneburner) |
 | "Where's the call transcript?" / "AI summary not in CRM" / "Transcript missing on Close / Forth" | [Call transcripts and AI summaries](#29-call-transcripts-and-ai-summaries) |
@@ -524,10 +526,12 @@ A: Over HTTPS only. OAuth tokens (HubSpot, Close, Apollo) are exchanged using st
 
 **Q: Can I delete my data?**
 A: Yes — but **disconnect before uninstalling** for a complete cleanup:
-1. In the extension popup → Settings → click **Disconnect** for each connected service (PhoneBurner, HubSpot, Close, Apollo, Forth, AgencyZoom). This clears tokens both locally and on PhoneBurner's backend.
+1. In the extension popup → Settings → click **Disconnect** for each connected service (PhoneBurner, HubSpot, Close, Apollo, Forth, AgencyZoom, Leap CRM). This clears tokens both locally and on PhoneBurner's backend.
 2. Then uninstall the extension from `chrome://extensions`.
 
 **Dial session data** (the contact list the backend keeps so the Follow widget can show who's being called) is deleted automatically within 7 days of the session's last activity. Nothing is needed from the customer.
+
+**Leap CRM call history** (for the "called recently" and attempts settings: Leap customer numbers, the time of the rep's last call and how many calls, no names or phone numbers) is kept per PhoneBurner user and removed 180 days after the last call to that customer.
 
 **Why the order matters:** Uninstalling alone only removes local Chrome data — it does not signal the server to clear the backend tokens. If a customer has already uninstalled without disconnecting first, the backend tokens become orphaned (still owner-restricted on disk, but no longer reachable from the extension). To request manual server-side cleanup in that case, contact PhoneBurner support with the customer's account email.
 
@@ -953,6 +957,82 @@ A PhoneBurner flame button appears next to every phone number on Forth contact-l
 | Forth contact has two transcript notes for one call | Expected on New Dialer Window calls: the second, short note is the updated AI summary | No fix needed. |
 
 **Escalate if:** a recorded Close or Forth call with transcription on still has no transcript after an hour. Ask for the time of the call and the contact.
+
+---
+
+## 30. Leap CRM
+
+**What it is:** A full Level 3 (API) integration for Leap CRM (formerly JobProgress), v0.9.1+. It works on both addresses Leap uses for its web app, `app.jobprogress.com` and `www.jobprogress.com/app`. Reps launch a dial session from a **workflow stage** (for example "Lead"), newest leads first. Each call adds a note to the lead's job in Leap, and the Follow widget opens each lead's job page as PhoneBurner shows it.
+
+### Connecting Leap (API key)
+
+Leap doesn't offer an OAuth app; it uses an **API key** that a Leap **admin** generates.
+
+- **How the admin generates it:** in Leap, **Settings → Developer → Generate Token**. Copy the whole key.
+- **Where to paste it:** open Leap in the browser tab first, then open the extension popup. The **Dial** tab shows a **"Connect Leap CRM"** card. Paste the key and click **Connect Leap**. The card only appears when the popup is opened on a Leap page.
+- **One key per company is fine.** Each rep pastes it once in their own extension. Calls, settings and "called recently" counts stay separate for each PhoneBurner user.
+- **Notes are written by the API key, not the rep's Leap login,** so every note starts with the PhoneBurner rep's name.
+- **Disconnect** any time: popup → **Settings** → **Disconnect Leap**. This removes the saved key from PhoneBurner's backend.
+
+### Launching a dial session
+
+On any Leap page, the **Leap CRM** card on the Dial tab has three choices:
+
+1. **Dial the newest leads in this stage:** pick the workflow stage.
+2. **How many leads:** 25, 50, 100, 250 or 500 (default 100).
+3. **Only leads with this flag (optional):** dial only customers who have a specific flag.
+
+The card shows how many leads will be dialed and how many were skipped and why, before you start. Each customer is dialed once, using their newest job in that stage. Leads are skipped when:
+
+- the customer has a flag you never dial (the Do Not Call flag is always one of them),
+- the customer has no phone number,
+- you called them within your "called recently" window,
+- you've reached your attempts limit for that customer,
+- the job is a **lost job** (marked lost in Leap).
+
+**Only customers with a job in a workflow stage can be dialed.** Leap counts every customer, but a customer with no job isn't in any stage, so they don't appear in the extension's counts. This is the usual reason a company's customer total in Leap is much larger than the number of leads the extension shows.
+
+Building a large session (250 or 500 leads) can take up to a minute because Leap limits how fast its data can be read.
+
+### Leap settings (popup → Settings → Leap CRM)
+
+Settings are saved for each PhoneBurner user on PhoneBurner's backend.
+
+| Setting | What it does |
+|---|---|
+| Never dial customers with these flags | Customers with any of these flags are skipped at launch. |
+| When a call is marked "Do Not Call", add this flag in Leap | Default: the flag named "DNC". The customer gets that flag in Leap, so they're skipped from then on, for every rep. |
+| Skip anyone you called in the last N minutes / hours / days | 0 = don't skip. Counts only calls this rep made through the extension. |
+| Stop after this many calls to a customer | 0 = no limit. Counts only calls this rep made through the extension in the last 180 days. |
+| Assign follow-up tasks to | Who gets the follow-up tasks created by the rules below. If no one is chosen, the task goes to the customer's rep in Leap. |
+| After each call | Rules per call result: move the job to a stage, add a flag, and/or create a follow-up task due N days later. By default, a "Set Appointment" result moves the job to a stage named "Appointment", if the workflow has one. |
+
+### What gets written to Leap after each call
+
+- **A note on the job**, every call: the rep's name, the call result, connected or not, duration, any notes typed during the call, and a recording link for connected recorded calls.
+- **The stage move, flag or task** from the matching "After each call" rule.
+- **Do Not Call:** a "Do Not Call", "DNC" or "Do Not Contact" result adds the Do Not Call flag to the customer. Leap's API can only save a customer by re-sending the whole customer record, so the extension checks afterwards that nothing besides the flag changed, and puts the record back if anything did. If the flag can't be added safely (for example on commercial customers), the extension adds a note on the job asking someone to add the flag by hand.
+
+### Not available for Leap
+
+Click-to-call buttons, and AI call summaries and transcripts in Leap, aren't part of the Leap integration.
+
+### Common questions and fixes
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No place to enter the API key | The popup was opened on a tab that isn't Leap, or Leap is already connected | Open Leap in the tab, then open the popup. If the Leap CRM card with the stage picker shows, Leap is already connected. |
+| "That doesn't look like a Leap API key" | Part of the key was copied, or something else was pasted | Copy the whole key from Leap (Settings → Developer) and paste it again. |
+| "Leap no longer accepts your saved API key" | The key was deleted or replaced in Leap | Generate a new key and connect again. |
+| "Your Leap API key isn't allowed to read your ..." | The key wasn't generated from an admin account | Have a Leap admin generate the key. |
+| Leap shows thousands more customers than the extension | Customers with no job aren't in any workflow stage | Expected. Only customers with a job in a stage can be dialed. |
+| "No leads to dial in that stage right now" | Every lead read was skipped; the message lists why | Check the flags, "called recently" and attempts settings, or pick another stage. |
+| A customer was called again too soon | "Called recently" and the attempts limit count only that rep's own calls through the extension | Expected for calls by other reps or calls made outside the extension. Add a flag in Leap to keep the customer out. |
+| A note in Leap asks to add the DNC flag by hand | The extension couldn't add the flag safely to that customer | Add the flag on the customer in Leap. |
+| Follow widget doesn't open the lead | The Leap tab was closed, or the rep signed in again in a different tab | Keep the Leap tab you launched from open. |
+| "Leap is rate-limiting requests right now" | Leap allows a limited number of requests per minute for each account | Wait a minute and launch again. |
+
+**Escalate if:** calls complete but no note appears on the job, or a customer's details in Leap changed after a Do Not Call. Ask for: the Leap job URL (it contains the customer and job numbers), extension version, and the approximate call time so engineering can trace it in the server logs.
 
 ---
 
