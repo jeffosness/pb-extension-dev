@@ -158,6 +158,8 @@ if (!defined('LEAPCRM_MAX_PAGES')) define('LEAPCRM_MAX_PAGES', 20);
 // Stop reading jobs after this long and dial what we have (newest first), so
 // a slow Leap can't hold the request (and an Apache worker) indefinitely.
 if (!defined('LEAPCRM_SCAN_BUDGET_S')) define('LEAPCRM_SCAN_BUDGET_S', 40);
+// Extra time for the flag path's active-job check (one request per 100 jobs) after the scan.
+if (!defined('LEAPCRM_ACTIVE_CHECK_EXTRA_S')) define('LEAPCRM_ACTIVE_CHECK_EXTRA_S', 15);
 // Pages of 100 read for stages / flags. Real accounts have far fewer than 100
 // of either; this only guards against an unexpectedly long list.
 if (!defined('LEAPCRM_MAX_LIST_PAGES')) define('LEAPCRM_MAX_LIST_PAGES', 5);
@@ -229,6 +231,50 @@ function leapcrm_record_url($customerId, $jobId, string $base = LEAPCRM_APP_BASE
     . '/job/' . rawurlencode((string)$jobId) . '/overview';
 }
 
+/**
+ * Which of these job ids Leap still lists as active. The customer search the
+ * flag filter uses returns LOST jobs too, looking exactly like active ones
+ * (no lost marker; verified 2026-12-11), while GET /jobs leaves lost jobs out
+ * by default. So ask /jobs?job_ids[]=... (100 per request), in the order
+ * given (pass newest first, so a cut-off keeps the newest leads).
+ * $get(path): [code, json, raw, info]. $deadline (microtime): no new request
+ * starts after it, except the first.
+ * Returns ['active' => set, 'checked' => set, 'stopped' => null|'time_budget'|'leap_error',
+ * 'fail' => [code, json, info] when a request failed]. Jobs not in 'checked'
+ * are unknown: the caller must not dial them or count them as lost.
+ */
+function leapcrm_active_job_ids(callable $get, array $jobIds, ?float $deadline = null): array {
+  $ids = [];
+  foreach ($jobIds as $id) if ((string)$id !== '') $ids[(string)$id] = true;
+  $out = ['active' => [], 'checked' => [], 'stopped' => null, 'fail' => null];
+  foreach (array_chunk(array_keys($ids), 100) as $n => $chunk) {
+    if ($n > 0 && $deadline !== null && microtime(true) > $deadline) { $out['stopped'] = 'time_budget'; break; }
+    $q = implode('&', array_map(fn($i) => 'job_ids[]=' . rawurlencode((string)$i), $chunk));
+    $res = $get('jobs?' . $q . '&limit=100');
+    $code = (int)($res[0] ?? 0);
+    $json = $res[1] ?? null;
+    if ($code < 200 || $code >= 300 || !is_array($json['data'] ?? null)) {
+      $out['stopped'] = 'leap_error';
+      $out['fail'] = [$code, $json, is_array($res[3] ?? null) ? $res[3] : []];
+      break;
+    }
+    foreach ($json['data'] as $j) if (is_array($j) && !empty($j['id'])) $out['active'][(string)$j['id']] = true;
+    foreach ($chunk as $i) $out['checked'][(string)$i] = true;
+  }
+  return $out;
+}
+
+/** Job ids in $stageCodes from a customer-search row's jobs include. */
+function leapcrm_customer_stage_job_ids($customer, array $stageCodes): array {
+  $jobs = is_array($customer) ? ($customer['jobs'] ?? null) : null;
+  $jobs = is_array($jobs) && isset($jobs['data']) ? $jobs['data'] : $jobs;
+  $ids = [];
+  foreach (is_array($jobs) ? $jobs : [] as $j) {
+    if (is_array($j) && !empty($j['id']) && in_array((string)($j['current_stage']['code'] ?? ''), $stageCodes, true)) $ids[] = (string)$j['id'];
+  }
+  return $ids;
+}
+
 /** A "how many leads" value, limited to the offered choices. */
 function leapcrm_lead_limit($value): int {
   $v = is_numeric($value) ? (int)$value : 0;
@@ -240,8 +286,10 @@ function leapcrm_lead_limit($value): int {
  * flags,address → a row shaped like a GET /jobs row (what leapcrm_select_jobs
  * reads), for the customer's newest job in one of $stageCodes. Null if none.
  * The job's own address isn't in this include, so the customer's is used.
+ * With $activeIds, lost jobs are skipped BEFORE picking the newest, so a
+ * customer whose newest job is lost still gets their newest active one.
  */
-function leapcrm_customer_job_row($customer, array $stageCodes): ?array {
+function leapcrm_customer_job_row($customer, array $stageCodes, ?array $activeIds = null): ?array {
   if (!is_array($customer) || empty($customer['id'])) return null;
   $jobs = $customer['jobs'] ?? null;
   $jobs = is_array($jobs) && isset($jobs['data']) ? $jobs['data'] : $jobs;
@@ -251,6 +299,8 @@ function leapcrm_customer_job_row($customer, array $stageCodes): ?array {
     if (!is_array($j) || empty($j['id'])) continue;
     $code = (string)($j['current_stage']['code'] ?? '');
     if (!in_array($code, $stageCodes, true)) continue;
+    // Only jobs Leap still lists as active (see leapcrm_active_job_ids).
+    if ($activeIds !== null && !isset($activeIds[(string)$j['id']])) continue;
     if ($best === null || strcmp((string)($j['created_at'] ?? ''), (string)($best['created_at'] ?? '')) > 0) $best = $j;
   }
   if ($best === null) return null;
@@ -551,6 +601,7 @@ function leapcrm_empty_reason(array $counts): string {
     'attempts_reached' => 'reached the attempts limit',
     'flags_unknown'    => "came back from Leap without their flags",
     'marked_dnc'       => 'were marked Do Not Call earlier',
+    'lost_job'         => 'are lost jobs',
   ];
   $parts = [];
   foreach ($labels as $k => $label) {

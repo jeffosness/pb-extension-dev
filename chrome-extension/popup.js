@@ -2359,6 +2359,7 @@ async function previewLeapcrm() {
   add(c.no_phone, "without a phone");
   add(c.not_test_flag, "without the chosen flag");
   add(c.duplicate_customer, "duplicate customers");
+  add(c.lost_job, "lost jobs");
   add(c.flags_unknown, "missing flag info");
   const cap = leapcrmLaunchSelection().max_leads || 500;
   let text = `${resp.selected || 0} leads ready to dial (newest first, up to ${cap}).`;

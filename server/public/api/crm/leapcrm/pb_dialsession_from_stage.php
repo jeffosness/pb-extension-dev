@@ -169,7 +169,7 @@ if ($onlyFlagId > 0) {
   // then order by the job's creation time (newest first) before selecting.
   // ---------------------------------------------------------------------------
   $include = 'includes[]=jobs&includes[]=phones&includes[]=flags&includes[]=address';
-  $rows = [];
+  $customers = [];
   for ($page = 1; $page <= LEAPCRM_FLAG_MAX_PAGES; $page++) {
     if ($page > 1 && (microtime(true) - $t0) > LEAPCRM_SCAN_BUDGET_S) { $stoppedEarly = 'time_budget'; break; }
     [$cCode, $cJson, , $cInfo] = leapcrm_api_get_json_retry($apiKey, "customers?{$stageQuery}&flag_ids[]={$onlyFlagId}&{$include}&limit=100&page={$page}", 20);
@@ -177,15 +177,53 @@ if ($onlyFlagId > 0) {
     $pagesRead++;
     $pg = $cJson['meta']['pagination'] ?? [];
     if ($total === null) $total = isset($pg['total']) ? (int)$pg['total'] : null;
-    foreach ($cJson['data'] as $cust) {
-      $row = leapcrm_customer_job_row($cust, $prefs['stage_codes']);
-      if ($row !== null) $rows[] = $row;
-    }
+    foreach ($cJson['data'] as $cust) $customers[] = $cust;
     $lastPage = (int)($pg['total_pages'] ?? 0);
     if (!$cJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
   }
+  // Drop lost jobs (the customer search includes them; /jobs doesn't), BEFORE
+  // picking each customer's newest job in the stage. Ask newest jobs first so a
+  // cut-off keeps the newest leads. A customer with any job Leap didn't get to
+  // confirm is left out (not dialed, not counted as lost).
+  $stageJobs = [];   // job id => created_at
+  foreach ($customers as $cust) {
+    $ids = leapcrm_customer_stage_job_ids($cust, $prefs['stage_codes']);
+    foreach (($cust['jobs']['data'] ?? $cust['jobs'] ?? []) as $j) {
+      if (is_array($j) && in_array((string)($j['id'] ?? ''), $ids, true)) $stageJobs[(string)$j['id']] = (string)($j['created_at'] ?? '');
+    }
+  }
+  arsort($stageJobs, SORT_STRING);
+  $check = leapcrm_active_job_ids(
+    fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 20),
+    array_keys($stageJobs),
+    $t0 + LEAPCRM_SCAN_BUDGET_S + LEAPCRM_ACTIVE_CHECK_EXTRA_S
+  );
+  if ($check['stopped'] !== null) {
+    $fail = $check['fail'] ? describe_api_failure($check['fail'][2], $check['fail'][1]) : null;
+    api_log('leapcrm_stage_launch.active_check_stopped', [
+      'client_id_hash' => $cidHash, 'reason' => $check['stopped'],
+      'jobs' => count($stageJobs), 'checked' => count($check['checked']),
+      'status' => $fail['status'] ?? null, 'provider_msg' => $fail['message'] ?? null, 'curl_error' => $fail['curl_error'] ?? null,
+    ]);
+    if (!$check['checked']) {
+      // Nothing confirmed: dial nobody rather than possibly-lost leads.
+      api_error('Could not confirm with Leap which of these leads are still active (not lost). Please try again in a minute.', 'upstream_error', 502);
+    }
+    $stoppedEarly = $check['stopped'];
+  }
+  $rows = [];
+  $lostSkipped = 0;   // customers whose only jobs in the stage are lost
+  foreach ($customers as $cust) {
+    $ids = leapcrm_customer_stage_job_ids($cust, $prefs['stage_codes']);
+    if (array_diff($ids, array_keys($check['checked']))) continue;   // not confirmed
+    $row = leapcrm_customer_job_row($cust, $prefs['stage_codes'], $check['active']);
+    if ($row !== null) { $rows[] = $row; continue; }
+    if ($ids) $lostSkipped++;
+  }
   usort($rows, fn($a, $b) => strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? '')));
   leapcrm_select_jobs($rows, $filters, $calls, $now, $state, $maxLeads);
+  $state['counts']['lost_job'] = $lostSkipped;
+  $state['counts']['scanned'] = ($state['counts']['scanned'] ?? 0) + $lostSkipped;   // lost ones were read too
   if ($stoppedEarly === null && !$reachedEnd) $stoppedEarly = 'page_limit';
 } else {
   // ---------------------------------------------------------------------------
@@ -423,7 +461,7 @@ $tempCode = temp_code_store($session_token, 300);
 // Leads read but not dialed, for any reason (not counting repeats of a job
 // we'd already seen on an earlier page).
 $skipped = 0;
-foreach (['duplicate_customer', 'flags_unknown', 'excluded_flag', 'not_test_flag', 'no_phone', 'called_recently', 'attempts_reached'] as $k) {
+foreach (['duplicate_customer', 'flags_unknown', 'excluded_flag', 'not_test_flag', 'no_phone', 'called_recently', 'attempts_reached', 'marked_dnc', 'lost_job'] as $k) {
   $skipped += (int)($counts[$k] ?? 0);
 }
 
