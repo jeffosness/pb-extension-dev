@@ -376,6 +376,41 @@ final class LeapCrmSelectTest extends TestCase
     }
 
     #[Test]
+    public function the_flag_filter_drops_lost_jobs(): void
+    {
+        // The customer search returns lost jobs like active ones; /jobs?job_ids[]
+        // returns only the active ones (verified live 2026-12-11).
+        $rows = [['id' => 1], ['id' => 2], ['id' => 3]];
+        $asked = [];
+        $get = function (string $p) use (&$asked) {
+            $asked[] = $p;
+            return [200, ['data' => [['id' => 1], ['id' => 3]]]];   // job 2 is lost
+        };
+        [$kept, $removed] = leapcrm_keep_active_jobs($get, $rows);
+        $this->assertSame([1, 3], array_column($kept, 'id'));
+        $this->assertSame(1, $removed);
+        $this->assertSame(['jobs?job_ids[]=1&job_ids[]=2&job_ids[]=3&limit=100'], $asked);
+    }
+
+    #[Test]
+    public function the_active_check_asks_100_at_a_time_and_fails_closed(): void
+    {
+        $rows = array_map(fn($i) => ['id' => $i], range(1, 150));
+        $calls = 0;
+        $ok = function (string $p) use (&$calls) {
+            $calls++;
+            preg_match_all('/job_ids\[\]=(\d+)/', $p, $m);
+            return [200, ['data' => array_map(fn($i) => ['id' => (int)$i], $m[1])]];
+        };
+        [$kept] = leapcrm_keep_active_jobs($ok, $rows);
+        $this->assertCount(150, $kept);
+        $this->assertSame(2, $calls);
+        // Any failed request: null, so the launch dials nobody rather than unchecked leads.
+        $this->assertNull(leapcrm_keep_active_jobs(fn($p) => [429, null], $rows));
+        $this->assertNull(leapcrm_keep_active_jobs(fn($p) => [200, ['message' => 'odd']], $rows));
+    }
+
+    #[Test]
     public function record_url_matches_the_leap_web_app(): void
     {
         $this->assertSame(

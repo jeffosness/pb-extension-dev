@@ -184,8 +184,20 @@ if ($onlyFlagId > 0) {
     $lastPage = (int)($pg['total_pages'] ?? 0);
     if (!$cJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
   }
+  // Drop lost jobs (the customer search includes them; /jobs doesn't).
+  // Fail closed: if Leap can't confirm which are active, dial nobody.
+  $lostSkipped = 0;
+  if ($rows) {
+    $checked = leapcrm_keep_active_jobs(fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 20), $rows);
+    if ($checked === null) {
+      api_log('leapcrm_stage_launch.active_check_failed', ['client_id_hash' => $cidHash, 'rows' => count($rows)]);
+      api_error('Could not confirm with Leap which of these leads are still active (not lost). Please try again in a minute.', 'upstream_error', 502);
+    }
+    [$rows, $lostSkipped] = $checked;
+  }
   usort($rows, fn($a, $b) => strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? '')));
   leapcrm_select_jobs($rows, $filters, $calls, $now, $state, $maxLeads);
+  $state['counts']['lost_job'] = $lostSkipped;
   if ($stoppedEarly === null && !$reachedEnd) $stoppedEarly = 'page_limit';
 } else {
   // ---------------------------------------------------------------------------
@@ -423,7 +435,7 @@ $tempCode = temp_code_store($session_token, 300);
 // Leads read but not dialed, for any reason (not counting repeats of a job
 // we'd already seen on an earlier page).
 $skipped = 0;
-foreach (['duplicate_customer', 'flags_unknown', 'excluded_flag', 'not_test_flag', 'no_phone', 'called_recently', 'attempts_reached'] as $k) {
+foreach (['duplicate_customer', 'flags_unknown', 'excluded_flag', 'not_test_flag', 'no_phone', 'called_recently', 'attempts_reached', 'marked_dnc', 'lost_job'] as $k) {
   $skipped += (int)($counts[$k] ?? 0);
 }
 

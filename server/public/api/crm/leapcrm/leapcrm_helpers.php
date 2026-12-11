@@ -229,6 +229,30 @@ function leapcrm_record_url($customerId, $jobId, string $base = LEAPCRM_APP_BASE
     . '/job/' . rawurlencode((string)$jobId) . '/overview';
 }
 
+/**
+ * Keep only rows whose job Leap still lists as active. The customer search
+ * the flag filter uses returns LOST jobs too, looking exactly like active ones
+ * (no lost marker; verified 2026-12-11), while GET /jobs leaves lost jobs out
+ * by default. So ask /jobs?job_ids[]=... (100 per request) which are active.
+ * $get(path): [code, json, ...]. Returns [keptRows, removedCount], or null
+ * if Leap couldn't be asked: the caller must not dial unchecked leads.
+ */
+function leapcrm_keep_active_jobs(callable $get, array $rows): ?array {
+  $ids = [];
+  foreach ($rows as $r) if (!empty($r['id'])) $ids[(string)$r['id']] = true;
+  $active = [];
+  foreach (array_chunk(array_keys($ids), 100) as $chunk) {
+    $q = implode('&', array_map(fn($i) => 'job_ids[]=' . rawurlencode((string)$i), $chunk));
+    $res = $get('jobs?' . $q . '&limit=100');
+    $code = (int)($res[0] ?? 0);
+    $json = $res[1] ?? null;
+    if ($code < 200 || $code >= 300 || !is_array($json['data'] ?? null)) return null;
+    foreach ($json['data'] as $j) if (is_array($j) && !empty($j['id'])) $active[(string)$j['id']] = true;
+  }
+  $kept = array_values(array_filter($rows, fn($r) => isset($active[(string)($r['id'] ?? '')])));
+  return [$kept, count($rows) - count($kept)];
+}
+
 /** A "how many leads" value, limited to the offered choices. */
 function leapcrm_lead_limit($value): int {
   $v = is_numeric($value) ? (int)$value : 0;
@@ -551,6 +575,7 @@ function leapcrm_empty_reason(array $counts): string {
     'attempts_reached' => 'reached the attempts limit',
     'flags_unknown'    => "came back from Leap without their flags",
     'marked_dnc'       => 'were marked Do Not Call earlier',
+    'lost_job'         => 'are lost jobs',
   ];
   $parts = [];
   foreach ($labels as $k => $label) {
