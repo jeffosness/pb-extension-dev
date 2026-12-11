@@ -169,7 +169,7 @@ if ($onlyFlagId > 0) {
   // then order by the job's creation time (newest first) before selecting.
   // ---------------------------------------------------------------------------
   $include = 'includes[]=jobs&includes[]=phones&includes[]=flags&includes[]=address';
-  $rows = [];
+  $customers = [];
   for ($page = 1; $page <= LEAPCRM_FLAG_MAX_PAGES; $page++) {
     if ($page > 1 && (microtime(true) - $t0) > LEAPCRM_SCAN_BUDGET_S) { $stoppedEarly = 'time_budget'; break; }
     [$cCode, $cJson, , $cInfo] = leapcrm_api_get_json_retry($apiKey, "customers?{$stageQuery}&flag_ids[]={$onlyFlagId}&{$include}&limit=100&page={$page}", 20);
@@ -177,27 +177,36 @@ if ($onlyFlagId > 0) {
     $pagesRead++;
     $pg = $cJson['meta']['pagination'] ?? [];
     if ($total === null) $total = isset($pg['total']) ? (int)$pg['total'] : null;
-    foreach ($cJson['data'] as $cust) {
-      $row = leapcrm_customer_job_row($cust, $prefs['stage_codes']);
-      if ($row !== null) $rows[] = $row;
-    }
+    foreach ($cJson['data'] as $cust) $customers[] = $cust;
     $lastPage = (int)($pg['total_pages'] ?? 0);
     if (!$cJson['data'] || ($lastPage > 0 && $page >= $lastPage)) { $reachedEnd = true; break; }
   }
-  // Drop lost jobs (the customer search includes them; /jobs doesn't).
-  // Fail closed: if Leap can't confirm which are active, dial nobody.
-  $lostSkipped = 0;
-  if ($rows) {
-    $checked = leapcrm_keep_active_jobs(fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 20), $rows);
-    if ($checked === null) {
-      api_log('leapcrm_stage_launch.active_check_failed', ['client_id_hash' => $cidHash, 'rows' => count($rows)]);
+  // Drop lost jobs (the customer search includes them; /jobs doesn't), BEFORE
+  // picking each customer's newest job in the stage. Fail closed: if Leap
+  // can't confirm which jobs are active, dial nobody.
+  $stageJobIds = [];
+  foreach ($customers as $cust) {
+    foreach (leapcrm_customer_stage_job_ids($cust, $prefs['stage_codes']) as $jid) $stageJobIds[] = $jid;
+  }
+  $activeIds = [];
+  if ($stageJobIds) {
+    $activeIds = leapcrm_active_job_ids(fn(string $p) => leapcrm_api_get_json_retry($apiKey, $p, 20), $stageJobIds);
+    if ($activeIds === null) {
+      api_log('leapcrm_stage_launch.active_check_failed', ['client_id_hash' => $cidHash, 'jobs' => count($stageJobIds)]);
       api_error('Could not confirm with Leap which of these leads are still active (not lost). Please try again in a minute.', 'upstream_error', 502);
     }
-    [$rows, $lostSkipped] = $checked;
+  }
+  $rows = [];
+  $lostSkipped = 0;   // customers whose only jobs in the stage are lost
+  foreach ($customers as $cust) {
+    $row = leapcrm_customer_job_row($cust, $prefs['stage_codes'], $activeIds);
+    if ($row !== null) { $rows[] = $row; continue; }
+    if (leapcrm_customer_job_row($cust, $prefs['stage_codes']) !== null) $lostSkipped++;
   }
   usort($rows, fn($a, $b) => strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? '')));
   leapcrm_select_jobs($rows, $filters, $calls, $now, $state, $maxLeads);
   $state['counts']['lost_job'] = $lostSkipped;
+  $state['counts']['scanned'] = ($state['counts']['scanned'] ?? 0) + $lostSkipped;   // lost ones were read too
   if ($stoppedEarly === null && !$reachedEnd) $stoppedEarly = 'page_limit';
 } else {
   // ---------------------------------------------------------------------------
