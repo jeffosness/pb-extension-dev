@@ -51,7 +51,7 @@ A PhoneBurner flame icon sits next to phone numbers on your records, lists, and 
 • Icon-only and out of your way — toggle it off anytime in Settings
 
 🔹 Never lose your place
-The real-time Follow widget rides along on your CRM tab, showing the current call and your live session stats, and moves to whoever's being dialed — so you're always on the right record.
+The real-time Follow widget rides along on your CRM tab, showing the current call and your live session stats, and moves to whoever's being dialed — so you're always on the right record. Drag it anywhere on the page, or shrink it to a slim bar, so it never covers what you need.
 
 ⚙️ Works Where You Already Work
 
@@ -143,15 +143,11 @@ Generic list scanning works on many CRM websites without connection. But the dee
 • Dial sessions support up to 500 contacts
 • Features vary slightly by CRM
 
-🆕 What's New in v0.9.1
+🆕 What's New in v0.9.2
 
-🏠 Leap CRM is now a full integration. Connect with an API key from your Leap admin, pick a workflow stage, and dial its newest leads first.
+↔️ Move the Follow widget anywhere: drag it by its top bar to whichever spot on the page is clear. It remembers where you put it for each CRM, and a double-click on the bar sends it back to the corner.
 
-🚫 Leads are skipped when the customer has your Do Not Call flag, the job is lost, or you called them recently or too many times. You set the window and the limit.
-
-📝 Every call adds a note to the lead's job in Leap with your name, the result and your notes. Choose results that move the job to a stage, add a flag or create a follow-up task.
-
-☎️ Marking a call Do Not Call adds your DNC flag to the customer in Leap, so nobody on your team dials them again.
+🤏 The minimized Follow widget is now one slim bar, so it covers far less of your CRM.
 <!-- PASTE END -->
 
 ---
