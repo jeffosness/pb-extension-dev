@@ -59,6 +59,7 @@ The extension supports two integration levels. The level determines which featur
 | "Permission popup hangs" / Browser frozen on permission request | [Stuck permission dialog](#8-stuck-permission-dialog) |
 | "Follow widget not showing" / "No overlay" / "Widget gone" | [Follow widget missing](#9-follow-widget-missing) |
 | "Follow widget stuck" / "Not updating" / "Wrong contact shown" | [Follow widget not updating](#10-follow-widget-not-updating) |
+| "Widget covers a button" / "Move the widget" / "Widget in the way" | [Follow widget missing](#9-follow-widget-missing) (moving it is at the end of that section) |
 | "HubSpot OAuth fails" / "Can't connect HubSpot" | [HubSpot OAuth issues](#11-hubspot-oauth-issues) |
 | "Admin needs to grant App Marketplace access" / "can't install HubSpot app" / "no permission" | [HubSpot OAuth issues](#11-hubspot-oauth-issues) |
 | "Close OAuth fails" / "Can't connect Close" | [Close OAuth issues](#12-close-oauth-issues) |
@@ -271,9 +272,11 @@ The extension supports two integration levels. The level determines which featur
 
 **Resolution Steps:**
 1. Switch back to the **CRM tab** (HubSpot, Close, Apollo, etc.) where the dial session was launched. The widget renders there, not in the PhoneBurner dialer.
-2. Refresh the CRM page once the dial session is live — the widget should appear in the bottom-right.
+2. Refresh the CRM page once the dial session is live. The widget appears in the bottom-right, or wherever the rep last dragged it on that CRM (v0.9.2+).
 3. Verify the dial session is actually running in PhoneBurner (contacts are visible in the dialer queue).
-4. If the widget had auto-collapsed: look for the small minimized version in the bottom-right corner.
+4. If the widget had auto-collapsed: look for the slim minimized bar ("Calls: N", Expand, Stop) in the bottom-right corner or wherever it was moved.
+
+**Widget covering something on the page (v0.9.2+):** Drag the widget by its top bar (or by the minimized bar) anywhere on the page. It remembers the spot separately for each CRM, so a rep can keep it top-left in HubSpot and bottom-left in Salesforce. Double-clicking the bar puts it back in the bottom-right corner. It can't be dragged off-screen, and if the browser window shrinks it moves back into view. Collapsing it to the minimized bar (the ▾ button) also frees most of the space.
 
 **Escalate if:** Customer confirms they're on the right tab, dial session is live in PhoneBurner, no widget appears even after refresh. Ask for the CRM URL and a screenshot of the page.
 

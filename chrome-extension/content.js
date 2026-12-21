@@ -1396,12 +1396,19 @@ let overlayEl = null;
 const OVERLAY_STORAGE_KEYS = {
   minimized: "pb_follow_widget_minimized",
   autoCollapse: "pb_follow_widget_auto_collapse",
+  // { [hostname]: { h: "left"|"right", x, v: "top"|"bottom", y } }. Per host
+  // because the clear corner in one CRM is a busy corner in another.
+  position: "pb_follow_widget_pos",
 };
+
+const OVERLAY_DEFAULT_POS = { h: "right", x: 10, v: "bottom", y: 10 };
+const OVERLAY_EDGE_GAP = 4; // keep the widget fully inside the viewport
 
 // Defaults
 let overlayPrefs = {
   minimized: false,
   autoCollapse: true,
+  position: null, // null = OVERLAY_DEFAULT_POS
 };
 
 // Internal overlay state
@@ -1425,7 +1432,11 @@ function overlayLoadPrefsOnce() {
   try {
     if (!chrome?.storage?.local) return;
     chrome.storage.local.get(
-      [OVERLAY_STORAGE_KEYS.minimized, OVERLAY_STORAGE_KEYS.autoCollapse],
+      [
+        OVERLAY_STORAGE_KEYS.minimized,
+        OVERLAY_STORAGE_KEYS.autoCollapse,
+        OVERLAY_STORAGE_KEYS.position,
+      ],
       (res) => {
         if (!res || typeof res !== "object") return;
 
@@ -1434,6 +1445,10 @@ function overlayLoadPrefsOnce() {
         }
         if (typeof res[OVERLAY_STORAGE_KEYS.autoCollapse] === "boolean") {
           overlayPrefs.autoCollapse = res[OVERLAY_STORAGE_KEYS.autoCollapse];
+        }
+        const posMap = res[OVERLAY_STORAGE_KEYS.position];
+        if (posMap && typeof posMap === "object") {
+          overlayPrefs.position = overlaySanitizePos(posMap[location.hostname]);
         }
 
         // If overlay already exists, apply
@@ -1454,6 +1469,156 @@ function overlaySavePref(key, value) {
   }
 }
 
+function overlaySanitizePos(pos) {
+  if (!pos || typeof pos !== "object") return null;
+  const h = pos.h === "left" ? "left" : pos.h === "right" ? "right" : null;
+  const v = pos.v === "top" ? "top" : pos.v === "bottom" ? "bottom" : null;
+  const x = Number(pos.x);
+  const y = Number(pos.y);
+  if (!h || !v || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { h, x: Math.max(0, Math.round(x)), v, y: Math.max(0, Math.round(y)) };
+}
+
+function overlaySavePosition(pos) {
+  try {
+    if (!chrome?.storage?.local) return;
+    const key = OVERLAY_STORAGE_KEYS.position;
+    chrome.storage.local.get([key], (res) => {
+      const map =
+        res && res[key] && typeof res[key] === "object" ? { ...res[key] } : {};
+      if (pos) map[location.hostname] = pos;
+      else delete map[location.hostname];
+      chrome.storage.local.set({ [key]: map }, () => {});
+    });
+  } catch (e) {
+    // ignore
+  }
+}
+
+// Place the widget from its saved corner anchor, then pull it back inside the
+// viewport. Anchoring to the nearest corner (not raw left/top) means expanding
+// or collapsing grows away from the edge it sits on, and a window resize keeps
+// it in the same corner. Clamping matters: a widget saved off-screen would
+// leave the user with no way to reach Stop.
+function overlayApplyPosition() {
+  if (!overlayEl) return;
+  const pos = overlayPrefs.position || OVERLAY_DEFAULT_POS;
+  const maxX = Math.max(
+    OVERLAY_EDGE_GAP,
+    window.innerWidth - overlayEl.offsetWidth - OVERLAY_EDGE_GAP,
+  );
+  const maxY = Math.max(
+    OVERLAY_EDGE_GAP,
+    window.innerHeight - overlayEl.offsetHeight - OVERLAY_EDGE_GAP,
+  );
+  const x = Math.min(Math.max(pos.x, OVERLAY_EDGE_GAP), maxX);
+  const y = Math.min(Math.max(pos.y, OVERLAY_EDGE_GAP), maxY);
+
+  overlayEl.style.left = pos.h === "left" ? x + "px" : "auto";
+  overlayEl.style.right = pos.h === "right" ? x + "px" : "auto";
+  overlayEl.style.top = pos.v === "top" ? y + "px" : "auto";
+  overlayEl.style.bottom = pos.v === "bottom" ? y + "px" : "auto";
+}
+
+// Registered once at load; overlayApplyPosition() no-ops while there's no widget.
+window.addEventListener("resize", overlayApplyPosition);
+
+// Convert an absolute left/top into the nearest-corner anchor we persist.
+function overlayPosFromRect(left, top, w, h) {
+  const hSide = left + w / 2 < window.innerWidth / 2 ? "left" : "right";
+  const vSide = top + h / 2 < window.innerHeight / 2 ? "top" : "bottom";
+  return overlaySanitizePos({
+    h: hSide,
+    x: hSide === "left" ? left : window.innerWidth - left - w,
+    v: vSide,
+    y: vSide === "top" ? top : window.innerHeight - top - h,
+  });
+}
+
+// Drag from the header (expanded) or the pill (minimized). Buttons inside the
+// handles keep working: a press that starts on a button never starts a drag.
+function overlayWireDrag(handle) {
+  if (!handle) return;
+  let start = null; // { px, py, left, top, w, h, moved, pointerId }
+
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (e.target && e.target.closest && e.target.closest("button")) return;
+    const r = overlayEl.getBoundingClientRect();
+    start = {
+      px: e.clientX,
+      py: e.clientY,
+      left: r.left,
+      top: r.top,
+      w: r.width,
+      h: r.height,
+      moved: false,
+      pointerId: e.pointerId,
+    };
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch (err) {
+      // ignore
+    }
+  });
+
+  handle.addEventListener("pointermove", (e) => {
+    if (!start || e.pointerId !== start.pointerId) return;
+    const dx = e.clientX - start.px;
+    const dy = e.clientY - start.py;
+    if (!start.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    if (!start.moved) {
+      start.moved = true;
+      overlayEl.classList.add("pb-dragging");
+    }
+    e.preventDefault();
+    overlayTouchInteraction();
+    const maxLeft = window.innerWidth - start.w - OVERLAY_EDGE_GAP;
+    const maxTop = window.innerHeight - start.h - OVERLAY_EDGE_GAP;
+    const left = Math.min(
+      Math.max(start.left + dx, OVERLAY_EDGE_GAP),
+      Math.max(OVERLAY_EDGE_GAP, maxLeft),
+    );
+    const top = Math.min(
+      Math.max(start.top + dy, OVERLAY_EDGE_GAP),
+      Math.max(OVERLAY_EDGE_GAP, maxTop),
+    );
+    overlayEl.style.right = "auto";
+    overlayEl.style.bottom = "auto";
+    overlayEl.style.left = left + "px";
+    overlayEl.style.top = top + "px";
+  });
+
+  const end = (e) => {
+    if (!start || e.pointerId !== start.pointerId) return;
+    const { moved, w, h } = start;
+    start = null;
+    overlayEl.classList.remove("pb-dragging");
+    try {
+      handle.releasePointerCapture(e.pointerId);
+    } catch (err) {
+      // ignore
+    }
+    if (!moved) return;
+    const r = overlayEl.getBoundingClientRect();
+    const pos = overlayPosFromRect(r.left, r.top, w, h);
+    if (!pos) return;
+    overlayPrefs.position = pos;
+    overlayApplyPosition();
+    overlaySavePosition(pos);
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+
+  // Escape hatch: double-click the handle to send it back to the default corner.
+  handle.addEventListener("dblclick", (e) => {
+    if (e.target && e.target.closest && e.target.closest("button")) return;
+    overlayPrefs.position = null;
+    overlayApplyPosition();
+    overlaySavePosition(null);
+  });
+}
+
 function overlayEnsure() {
   overlayLoadPrefsOnce();
 
@@ -1462,8 +1627,6 @@ function overlayEnsure() {
   overlayEl = document.createElement("div");
   overlayEl.id = "pb-follow-widget";
   overlayEl.style.position = "fixed";
-  overlayEl.style.right = "10px";
-  overlayEl.style.bottom = "10px";
   overlayEl.style.zIndex = "999999";
   overlayEl.style.maxWidth = "280px";
   overlayEl.style.fontFamily =
@@ -1479,13 +1642,32 @@ function overlayEnsure() {
         background: rgba(14, 20, 34, 0.94);
         border: 1px solid rgba(255,255,255,0.10);
         box-shadow: 0 14px 34px rgba(0,0,0,0.35);
-        overflow: hidden;
+        overflow-x: hidden;
+        overflow-y: auto;
+        max-height: calc(100vh - 8px); /* short windows: scroll, don't spill */
         color: rgba(255,255,255,0.92);
         backdrop-filter: blur(10px);
       }
 
       #pb-follow-shell.minimized {
-        width: 210px;
+        width: auto;
+        border-radius: 999px;
+      }
+
+      /* Drag handles */
+      .pb-follow-header,
+      .pb-mini {
+        cursor: grab;
+        user-select: none;
+        touch-action: none;
+      }
+      #pb-follow-widget.pb-dragging .pb-follow-header,
+      #pb-follow-widget.pb-dragging .pb-mini {
+        cursor: grabbing;
+      }
+      .pb-follow-header .pb-btn,
+      .pb-mini .pb-btn {
+        cursor: pointer;
       }
 
       .pb-follow-header {
@@ -1594,18 +1776,34 @@ function overlayEnsure() {
         justify-content: flex-end;
       }
 
-      /* Minimized bar */
+      /* Minimized: one slim pill row */
       .pb-mini {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding: 10px;
+        padding: 5px 5px 5px 10px;
+      }
+      .pb-mini-text {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .pb-mini-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ff6a13;
+        flex-shrink: 0;
       }
       .pb-mini strong { font-size: 12px; }
-      .pb-mini-actions { display: flex; gap: 6px; }
+      .pb-mini-actions { display: flex; gap: 4px; }
+      .pb-mini .pb-btn { padding: 5px 8px; border-radius: 999px; }
 
-      /* Hide blocks in minimized mode */
+      /* Hide everything but the pill in minimized mode */
+      #pb-follow-shell.minimized .pb-follow-header,
+      #pb-follow-shell.minimized .pb-divider,
       #pb-follow-shell.minimized .pb-follow-body,
       #pb-follow-shell.minimized .pb-footer {
         display: none;
@@ -1617,7 +1815,7 @@ function overlayEnsure() {
     </style>
 
     <div id="pb-follow-shell" class="minimized">
-      <div class="pb-follow-header" id="pb-follow-header">
+      <div class="pb-follow-header" id="pb-follow-header" title="Drag to move · double-click to reset">
         <div class="pb-follow-title">
           <strong id="pb-follow-h-title">PhoneBurner Follow</strong>
           <div class="pb-follow-sub" id="pb-follow-h-sub">Waiting…</div>
@@ -1630,8 +1828,9 @@ function overlayEnsure() {
 
       <div class="pb-divider"></div>
 
-      <div class="pb-mini">
+      <div class="pb-mini" id="pb-mini" title="PhoneBurner Follow · drag to move · double-click to reset">
         <div class="pb-mini-text">
+          <span class="pb-mini-dot"></span>
           <strong>Calls: <span id="pb-mini-total">0</span></strong>
         </div>
         <div class="pb-mini-actions">
@@ -1719,7 +1918,10 @@ function overlayEnsure() {
   if (header) header.addEventListener("mousedown", overlayTouchInteraction);
   overlayEl.addEventListener("mousedown", overlayTouchInteraction, true);
 
-  // Apply initial mode from prefs
+  overlayWireDrag(header);
+  overlayWireDrag(overlayEl.querySelector("#pb-mini"));
+
+  // Apply initial mode (and position) from prefs
   overlayApplyMode();
 
   return overlayEl;
@@ -1733,6 +1935,8 @@ function overlayApplyMode() {
   if (overlayPrefs.minimized) shell.classList.add("minimized");
   else shell.classList.remove("minimized");
   if (toggleBtn) toggleBtn.textContent = overlayPrefs.minimized ? "▸" : "▾";
+  // Size just changed; re-clamp so the expanded panel can't spill off-screen.
+  overlayApplyPosition();
 }
 
 function overlaySetMinimized(minimized, persist = true) {

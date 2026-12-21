@@ -16,6 +16,13 @@
 //   }
 
 const PB_CHANGELOG = {
+  "0.9.2": {
+    title: "What's New in v0.9.2",
+    items: [
+      "Move the Follow widget: drag it by its top bar (or the minimized bar) anywhere on the page. It remembers the spot for each CRM. Double-click the bar to send it back to the corner",
+      "The minimized Follow widget is now one slim bar, so it covers far less of your CRM"
+    ]
+  },
   "0.9.1": {
     title: "What's New in v0.9.1",
     items: [
