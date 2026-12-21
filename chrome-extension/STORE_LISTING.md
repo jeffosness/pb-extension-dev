@@ -14,13 +14,15 @@
 ## Full Description
 
 > **This is the exact text live in both stores (Chrome and Edge).** On every release, copy everything between the two markers and paste it into each store's description field. Edit it HERE first, in the same PR as the version bump; CI (`.github/workflows/release-notes-check.yml`) fails a version bump whose "What's New" heading or `changelog.js` entry doesn't match `manifest.json`.
+>
+> **Never write "Chrome" or "Chromium" inside the paste block.** Edge Add-ons objects to it, and the same text goes to both stores. Say "browser extension" instead. CI fails the PR if either word appears between the markers.
 
 <!-- PASTE START: copy from the next line -->
 📞 PhoneBurner Dial Session Companion
 
 Making a lot of outbound calls from your CRM? Every dial is a copy-paste, a click-to-call, a wait for the connect tone, a hang-up, a note logged manually, then repeat. Best case you hit 15-20 dials an hour. It's a slog.
 
-There's a faster way. Power dialing — where a dedicated dialer works through your contact list while you focus on the conversations — turns that same hour into 60-80 dials. This Chrome extension pairs with PhoneBurner, a professional power dialer trusted by 3,000+ sales teams, to bring that speed directly into your CRM.
+There's a faster way. Power dialing — where a dedicated dialer works through your contact list while you focus on the conversations — turns that same hour into 60-80 dials. This browser extension pairs with PhoneBurner, a professional power dialer trusted by 3,000+ sales teams, to bring that speed directly into your CRM.
 
 Select the contacts you want to call — click Launch — and start dialing. Calls, dispositions, and notes log back to your CRM automatically as you go. No CSV exports. No leaving your CRM tab.
 
@@ -57,7 +59,7 @@ The real-time Follow widget rides along on your CRM tab, showing the current cal
 
 PhoneBurner offers three levels of CRM support depending on the platform. The deepest tier uses each CRM's official API for real-time bi-directional data — see the per-CRM sections below for what each integration includes. A middle tier uses optimized page reading for CRMs that don't offer accessible APIs. And a generic list scanner handles everything else, so any CRM with a checkbox-based list view has a strong chance of working.
 
-Not sure if your CRM will work? Install the extension and open your usual list view — if a Launch button appears in the popup when you select records, you're set. Generic scanning covers most Chromium-compatible CRM websites out of the box, even ones we haven't specifically tested.
+Not sure if your CRM will work? Install the extension and open your usual list view — if a Launch button appears in the popup when you select records, you're set. Generic scanning covers most CRM websites out of the box, even ones we haven't specifically tested.
 
 The essentials by CRM:
 
@@ -116,7 +118,7 @@ The essentials by CRM:
 ❓ Common Questions
 
 How does this relate to PhoneBurner?
-This Chrome extension is one half of a two-part system. It reads your selected contacts from your CRM and hands them off to PhoneBurner, which does the actual dialing, live call routing, and recording. You'll need a PhoneBurner subscription to use it — start a free trial at https://phoneburner.biz/
+This browser extension is one half of a two-part system. It reads your selected contacts from your CRM and hands them off to PhoneBurner, which does the actual dialing, live call routing, and recording. You'll need a PhoneBurner subscription to use it — start a free trial at https://phoneburner.biz/
 
 Which CRMs does this work with?
 See the per-CRM sections above for the exact depth of integration on each supported platform. In short: several major sales CRMs get deep API-based integrations, a middle tier of CRMs gets optimized page reading, and a generic list scanner covers everything else with a checkbox-based list view. If your CRM has selectable rows, there's a strong chance the extension works — install and try.

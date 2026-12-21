@@ -60,5 +60,12 @@ jobs:
             echo "Chrome rejects excessive keywords. Write one plain sentence about what the extension does; list CRMs in STORE_LISTING.md instead."
             FAIL=1
           fi
+          # The same listing is pasted into Edge Add-ons, which objects to
+          # "Chrome" (and "Chromium") in the description; Jeff was deleting it
+          # by hand on every Edge submission (2026-12-21). Keep it browser-neutral.
+          if grep -inE 'chrom(e|ium)' <<<"$BLOCK"; then
+            echo "::error::STORE_LISTING.md's pasteable listing mentions Chrome/Chromium (lines above). Edge Add-ons rejects that; say \"browser extension\" instead."
+            FAIL=1
+          fi
           [ "$FAIL" -eq 0 ] && echo "Release notes present for v$VERSION (store listing + in-extension changelog); short description OK."
           exit $FAIL
