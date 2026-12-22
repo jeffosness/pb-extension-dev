@@ -189,6 +189,45 @@ function cinc_agent_email(?array $agent): ?string {
 }
 
 /**
+ * Free / personal email providers. Two addresses on one of these share
+ * nothing but the provider, so a domain match there proves nothing.
+ */
+const CINC_FREE_EMAIL_DOMAINS = [
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'rocketmail.com',
+  'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com',
+  'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net',
+  'mail.com', 'zoho.com', 'yandex.com', 'comcast.net', 'att.net', 'sbcglobal.net',
+  'verizon.net', 'cox.net', 'charter.net', 'bellsouth.net', 'earthlink.net',
+];
+
+/**
+ * May the CINC login ($cincEmail) connect site $siteHost for the PhoneBurner
+ * user ($pbEmail)? Yes when they're the same address, or both are on the
+ * brokerage's OWN domain: the domain of the CINC site itself (which comes from
+ * CINC, not the browser). E.g. the site rockonerealty.com, its shared
+ * PhoneBurner login help@rockonerealty.com and its broker tj@rockonerealty.com.
+ * Tying the domain to the site (rather than "any domain that isn't a free
+ * provider") means no list of providers has to be complete: two strangers at
+ * yahoo.co.uk never match, because yahoo.co.uk is nobody's CINC site. The
+ * free-provider list is a second guard for a site hosted on such a domain.
+ */
+function cinc_emails_same_owner(string $pbEmail, string $cincEmail, string $siteHost): bool {
+  $a = strtolower(trim($pbEmail));
+  $b = strtolower(trim($cincEmail));
+  if ($a === '' || $b === '') return false;
+  if (hash_equals($a, $b)) return true;
+  $da = substr((string)strrchr($a, '@'), 1);
+  $db = substr((string)strrchr($b, '@'), 1);
+  if ($da === '' || $da !== $db || strpos($da, '.') === false) return false;
+  if (in_array($da, CINC_FREE_EMAIL_DOMAINS, true)) return false;
+  $site = cinc_normalize_host($siteHost);
+  if ($site === null) return false;
+  // The email domain IS the site's domain, or the site is a subdomain of it
+  // (homes.brokerage.com with @brokerage.com emails).
+  return $site === $da || substr($site, -strlen('.' . $da)) === '.' . $da;
+}
+
+/**
  * The agent's roles as a list of lowercase strings. CINC documents roles
  * (agent, broker, listing_agent, partner, owner, team_lead) but not the exact
  * shape, so accept a list of strings, a map of role => bool, or a single string.
