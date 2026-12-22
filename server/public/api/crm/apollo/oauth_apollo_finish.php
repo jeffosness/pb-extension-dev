@@ -35,7 +35,6 @@ function apollo_error_page(string $title, string $message, int $status = 400): v
         . '</title></head><body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;">'
         . '<h3>' . htmlspecialchars($title, ENT_QUOTES, 'UTF-8') . '</h3>'
         . '<p>' . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . '</p>'
-        . '<p><a href="javascript:window.close()">Close this tab</a></p>'
         . '</body></html>';
     exit;
 }
