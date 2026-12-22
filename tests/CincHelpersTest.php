@@ -263,19 +263,25 @@ final class CincHelpersTest extends TestCase
     #[Test]
     public function connect_requires_the_same_email_or_the_same_company_domain(): void
     {
-        // Same address (any case).
-        $this->assertTrue(cinc_emails_same_owner('Jeff@PhoneBurner.com', 'jeff@phoneburner.com'));
-        // A brokerage's shared PhoneBurner login and its broker, same company domain.
-        $this->assertTrue(cinc_emails_same_owner('help@brokerage.example', 'tj@brokerage.example'));
-        // Free providers prove nothing: two gmail users are strangers.
-        $this->assertFalse(cinc_emails_same_owner('someone@gmail.com', 'broker@gmail.com'));
-        $this->assertFalse(cinc_emails_same_owner('someone@outlook.com', 'broker@outlook.com'));
-        // Different companies, or a look-alike subdomain.
-        $this->assertFalse(cinc_emails_same_owner('a@brokerage.example', 'b@other.example'));
-        $this->assertFalse(cinc_emails_same_owner('a@evil.brokerage.example', 'b@brokerage.example'));
-        $this->assertFalse(cinc_emails_same_owner('', 'b@brokerage.example'));
-        // Same free address is still the same person.
-        $this->assertTrue(cinc_emails_same_owner('broker@gmail.com', 'broker@gmail.com'));
+        $site = 'brokerage.example';
+        // Same address (any case), whatever the site.
+        $this->assertTrue(cinc_emails_same_owner('Jeff@PhoneBurner.com', 'jeff@phoneburner.com', 'phoneburner.cincsandbox.com'));
+        $this->assertTrue(cinc_emails_same_owner('broker@gmail.com', 'broker@gmail.com', $site));
+        // A brokerage's shared PhoneBurner login and its broker, on the site's own domain.
+        $this->assertTrue(cinc_emails_same_owner('help@brokerage.example', 'tj@brokerage.example', $site));
+        $this->assertTrue(cinc_emails_same_owner('help@brokerage.example', 'tj@brokerage.example', 'homes.brokerage.example'));
+        // A shared domain that ISN'T the site's: strangers, wherever the provider
+        // is (no list of free providers has to be complete).
+        $this->assertFalse(cinc_emails_same_owner('someone@yahoo.co.uk', 'broker@yahoo.co.uk', $site));
+        $this->assertFalse(cinc_emails_same_owner('a@other.example', 'b@other.example', $site));
+        // Free providers never count, even if a site lived on one.
+        $this->assertFalse(cinc_emails_same_owner('someone@gmail.com', 'broker@gmail.com', 'gmail.com'));
+        // Different domains, look-alikes, junk.
+        $this->assertFalse(cinc_emails_same_owner('a@brokerage.example', 'b@other.example', $site));
+        $this->assertFalse(cinc_emails_same_owner('a@evil.brokerage.example', 'b@brokerage.example', $site));
+        $this->assertFalse(cinc_emails_same_owner('a@notbrokerage.example', 'b@notbrokerage.example', $site));
+        $this->assertFalse(cinc_emails_same_owner('', 'b@brokerage.example', $site));
+        $this->assertFalse(cinc_emails_same_owner('a@example', 'b@example', $site));
     }
 
     #[Test]

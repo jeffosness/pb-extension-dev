@@ -201,22 +201,30 @@ const CINC_FREE_EMAIL_DOMAINS = [
 ];
 
 /**
- * May the CINC login ($cincEmail) connect a site for the PhoneBurner user
- * ($pbEmail)? Yes when they're the same address, or both are on the same
- * COMPANY domain (not a free provider): e.g. a brokerage's PhoneBurner account
- * help@brokerage.com and its broker tj@brokerage.com. This stops someone from
- * getting another brokerage's broker to approve a connect they started,
- * unless they already have an address on that brokerage's own domain.
+ * May the CINC login ($cincEmail) connect site $siteHost for the PhoneBurner
+ * user ($pbEmail)? Yes when they're the same address, or both are on the
+ * brokerage's OWN domain: the domain of the CINC site itself (which comes from
+ * CINC, not the browser). E.g. the site rockonerealty.com, its shared
+ * PhoneBurner login help@rockonerealty.com and its broker tj@rockonerealty.com.
+ * Tying the domain to the site (rather than "any domain that isn't a free
+ * provider") means no list of providers has to be complete: two strangers at
+ * yahoo.co.uk never match, because yahoo.co.uk is nobody's CINC site. The
+ * free-provider list is a second guard for a site hosted on such a domain.
  */
-function cinc_emails_same_owner(string $pbEmail, string $cincEmail): bool {
+function cinc_emails_same_owner(string $pbEmail, string $cincEmail, string $siteHost): bool {
   $a = strtolower(trim($pbEmail));
   $b = strtolower(trim($cincEmail));
   if ($a === '' || $b === '') return false;
   if (hash_equals($a, $b)) return true;
   $da = substr((string)strrchr($a, '@'), 1);
   $db = substr((string)strrchr($b, '@'), 1);
-  if ($da === '' || $da !== $db) return false;
-  return !in_array($da, CINC_FREE_EMAIL_DOMAINS, true);
+  if ($da === '' || $da !== $db || strpos($da, '.') === false) return false;
+  if (in_array($da, CINC_FREE_EMAIL_DOMAINS, true)) return false;
+  $site = cinc_normalize_host($siteHost);
+  if ($site === null) return false;
+  // The email domain IS the site's domain, or the site is a subdomain of it
+  // (homes.brokerage.com with @brokerage.com emails).
+  return $site === $da || substr($site, -strlen('.' . $da)) === '.' . $da;
 }
 
 /**
