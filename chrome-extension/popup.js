@@ -794,6 +794,7 @@ async function refreshCincDialUi() {
   try {
     await refreshCincDialUiInner(gen);
   } catch (e) {
+    if (gen !== CINC_UI_GEN) return; // a newer refresh owns the card
     const status = $("cinc-dial-status");
     if (status) status.textContent = "Could not check CINC: " + (e?.message || String(e));
   }
@@ -862,6 +863,7 @@ async function refreshCincDialUiInner(gen) {
   const n = Array.isArray(resp.ids) ? resp.ids.length : 0;
   let text;
   if (resp.source === "record") text = "This lead is ready to dial.";
+  else if (n === 0 && resp.unreadable_rows > 0) text = "Couldn't read the lead ids on this page. Please tell PhoneBurner support (CINC may have changed its page).";
   else if (n === 0) text = "No leads found on this page. Open your Leads list.";
   else if (resp.source === "selected") text = `${n} selected lead${n === 1 ? "" : "s"} ready to dial.`;
   else text = `${n} lead${n === 1 ? "" : "s"} on this page ready to dial (none checked, so all of them).`;
@@ -916,11 +918,21 @@ async function launchCincDialSession() {
   let summary = skippedBits.length ? `Skipped ${skippedBits.join(", ")}.` : "";
   if (resp.truncated) summary += " Only the first 100 leads were included.";
   if (status) status.textContent = ("Dial session launched! " + summary).trim();
+  // Open the dialer right away but UNFOCUSED, so the session is never lost
+  // even if the rep clicks away from the summary below; bring it to the front
+  // once they've read it.
+  let dialWin = null;
+  try {
+    dialWin = await chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: false, width: 1200, height: 900 });
+  } catch (e) { /* fall through: focused open below */ }
   if (summary) {
     await showAlert(`Dial session ready with ${resp.contacts_sent} lead(s). ${summary}`.trim());
   }
-  // Open the dialer only now: it takes focus and closes this popup.
-  chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
+  if (dialWin && dialWin.id != null) {
+    try { await chrome.windows.update(dialWin.id, { focused: true }); } catch (e) {}
+  } else {
+    chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
+  }
   window.close();
 }
 

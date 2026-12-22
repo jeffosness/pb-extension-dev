@@ -620,13 +620,15 @@ function cinc_lead_from_response($json): ?array {
  * "Do Not Contact", "Do Not Phone" (any case, separators).
  */
 function cinc_label_means_dnc(string $name): bool {
-  $n = strtolower($name);
+  // Labels typed on a Mac or phone use curly apostrophes and no-break spaces.
+  $n = mb_strtolower(str_replace(["\u{2019}", "\u{2018}", "\u{00A0}"], ["'", "'", ' '], $name), 'UTF-8');
   $sep = '[\s_.\-]*';
   return (bool)preg_match(
     '/do' . $sep . "n(?:o|')?t" . $sep . '(?:call|contact|phone|dial)'
     . "|\\bdon'?t" . $sep . 'call'
     . '|(?<![a-z])dnc(?![a-z])'
-    . '|\bno' . $sep . 'calls?\b/',
+    // "No calls" only as the WHOLE label: "No call back yet" is a follow-up tag.
+    . '|^\s*no' . $sep . 'calls?\s*$/u',
     $n
   );
 }

@@ -3265,9 +3265,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         var cincBoxes = document.querySelectorAll('#leadslist input[type="checkbox"][id^="customcheckbox-"]');
         var cincSelected = [];
         var cincAll = [];
+        var cincUnreadable = 0; // rows whose id isn't CINC-shaped (page changed?)
         for (var ci = 0; ci < cincBoxes.length; ci++) {
           var cid = (cincBoxes[ci].id || "").slice("customcheckbox-".length);
-          if (!/^[A-Za-z]{2}[0-9A-Fa-f]{32}$/.test(cid)) continue;
+          if (!/^[A-Za-z]{2}[0-9A-Fa-f]{32}$/.test(cid)) {
+            if (cid !== "") cincUnreadable++;
+            continue;
+          }
           if (cincAll.indexOf(cid) === -1) cincAll.push(cid);
           if (cincBoxes[ci].checked && cincSelected.indexOf(cid) === -1) cincSelected.push(cid);
         }
@@ -3300,6 +3304,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           source: cincSource,
           checked_total: cincCheckedTotal,
           select_all_matching: cincCheckedTotal > cincSelected.length,
+          unreadable_rows: cincUnreadable,
           url: window.location.href,
           title: document.title || "",
         });

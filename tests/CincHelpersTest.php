@@ -260,11 +260,11 @@ final class CincHelpersTest extends TestCase
     #[Test]
     public function do_not_call_labels_are_recognized(): void
     {
-        foreach (['DO NOT CALL', 'Minor - Do not call', 'do_not_call', 'Do.Not.Call', "Don't Call", 'DNC', 'DNC list', 'DNC_list', 'No Calls', 'No-call', 'Do Not Contact', 'Do Not Phone'] as $name) {
+        foreach (['DO NOT CALL', 'Minor - Do not call', 'do_not_call', 'Do.Not.Call', "Don't Call", 'DNC', 'DNC list', 'DNC_list', 'No Calls', 'No-call', 'Do Not Contact', 'Do Not Phone', "Don\u{2019}t Call", "Do\u{00A0}Not\u{00A0}Call"] as $name) {
             $this->assertTrue(cinc_label_means_dnc($name), $name);
             $this->assertSame(['skip' => 'dnc'], cinc_normalize_lead($this->lead(['labels' => [['id' => 'L1', 'name' => $name]]])), $name);
         }
-        foreach (['Call back Friday', 'Bad phone number disconnected', 'X: Has a Realtor', 'Phone number is disconnected.', 'Nocturnal', 'Seconds'] as $name) {
+        foreach (['Call back Friday', 'Bad phone number disconnected', 'X: Has a Realtor', 'Phone number is disconnected.', 'Nocturnal', 'Seconds', 'No call back yet'] as $name) {
             $this->assertFalse(cinc_label_means_dnc($name), $name);
         }
     }
