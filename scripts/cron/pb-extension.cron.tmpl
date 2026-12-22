@@ -26,6 +26,12 @@ MAILTO=""
 # agencyzoom_token_refresh.php.
 10 4 * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/agencyzoom_token_refresh.php >/dev/null 2>&1
 
+# Keep CINC site connections alive (daily, 04:20 server time). A CINC refresh
+# token expires 30 days after its last use; this refreshes any site not
+# refreshed in 7 days, so brokerages that pause dialing stay connected.
+# Disconnected sites have no token file. See cinc_token_refresh.php.
+20 4 * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/cinc_token_refresh.php >/dev/null 2>&1
+
 # Retry AgencyZoom call logs that hit a transient AgencyZoom failure at
 # call_done time (5m / 15m / 1h backoff, then give up). Queue files live in the
 # transcript store and share its 7-day sweep. See agencyzoom_call_retry.php.

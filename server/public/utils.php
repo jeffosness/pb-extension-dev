@@ -289,7 +289,12 @@ function atomic_write_json(string $path, array $data): void
         throw new Exception('Unable to encode token JSON');
     }
 
-    file_put_contents($tmp, $json, LOCK_EX);
+    // A short or failed write (disk full, quota) must never be renamed over the
+    // good file: that would replace a token with an empty or truncated one.
+    if (file_put_contents($tmp, $json, LOCK_EX) !== strlen($json)) {
+        @unlink($tmp);
+        throw new Exception('Unable to write token temp file');
+    }
     @chmod($tmp, 0600);
 
     if (!rename($tmp, $path)) {
@@ -739,6 +744,93 @@ function clear_agencyzoom_tokens($client_id)
         @unlink($path);
     }
     audit_token_event('delete', 'agencyzoom', $client_id, $existed ? 'ok' : 'missing');
+}
+
+// -------------------------------------------------------------------------
+// CINC token helpers (per CINC SITE, not per client_id) — GH #307
+//
+// Only a broker or site owner can authorize CINC's API, and their token covers
+// the whole site, so there is ONE connection per site, shared by its agents.
+// The file is keyed by cinc_site_key(host), where host comes from CINC's own
+// GET site/me (never from the extension), so nobody can file a token under
+// another brokerage's site. Shape:
+//   { access_token, refresh_token, expires_at, scope, site_host,
+//     connected_by: { member_user_id, client_id_hash, agent_id, roles },
+//     needs_reconnect, created_at, refreshed_at, saved_at }
+// The refresh token can rotate and the token is shared, so every write runs
+// under cinc_with_site_lock() (api/crm/cinc/cinc_helpers.php).
+// -------------------------------------------------------------------------
+
+/**
+ * Canonical CINC site host: lowercase, no scheme/port/path/trailing dot, and no
+ * leading "www." (so "www.brokerage.com" from the page and "brokerage.com" from
+ * the API are the same site). Accepts a bare host or a URL with or without a
+ * scheme ("test.com/dashboard/spa#leads/..." is how CINC returns info.url).
+ * Returns null when it isn't a plausible hostname.
+ */
+function cinc_normalize_host($value): ?string
+{
+    if (!is_string($value)) return null;
+    $h = strtolower(trim($value));
+    $h = preg_replace('#^[a-z][a-z0-9+.-]*://#', '', $h);
+    $h = preg_split('#[/?\#]#', $h, 2)[0];
+    $h = preg_replace('/:\d+$/', '', $h);
+    $h = rtrim($h, '.');
+    if (strpos($h, 'www.') === 0) $h = substr($h, 4);
+    if (strlen($h) < 4 || strlen($h) > 253) return null;
+    if (!preg_match('/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/', $h)) return null;
+    return $h;
+}
+
+/** File key for a CINC site: a hash of the canonical host (never the raw host). */
+function cinc_site_key(string $canonicalHost): string
+{
+    return substr(hash('sha256', 'cinc|' . $canonicalHost), 0, 40);
+}
+
+function cinc_site_token_path(string $siteKey): string
+{
+    if (!preg_match('/^[a-f0-9]{40}$/', $siteKey)) {
+        throw new InvalidArgumentException('Invalid CINC site key');
+    }
+    $dir = tokens_base_dir() . '/cinc';
+    ensure_dir_secure($dir);
+    return $dir . '/site_' . $siteKey . '.json';
+}
+
+function save_cinc_site_tokens(string $siteKey, array $tokens)
+{
+    $path = cinc_site_token_path($siteKey);
+
+    $tokens['saved_at'] = date('c');
+    atomic_write_json($path, $tokens);
+    audit_token_event('write', 'cinc', 'site_' . $siteKey, 'ok');
+}
+
+function load_cinc_site_tokens(string $siteKey)
+{
+    $path = cinc_site_token_path($siteKey);
+
+    if (!is_file($path)) {
+        audit_token_event('read', 'cinc', 'site_' . $siteKey, 'missing');
+        return null;
+    }
+
+    $data = json_decode(@file_get_contents($path), true);
+    $result = is_array($data) ? $data : null;
+    audit_token_event('read', 'cinc', 'site_' . $siteKey, $result ? 'ok' : 'error');
+    return $result;
+}
+
+function clear_cinc_site_tokens(string $siteKey)
+{
+    $path = cinc_site_token_path($siteKey);
+
+    $existed = is_file($path);
+    if ($existed) {
+        @unlink($path);
+    }
+    audit_token_event('delete', 'cinc', 'site_' . $siteKey, $existed ? 'ok' : 'missing');
 }
 
 // -------------------------------------------------------------------------

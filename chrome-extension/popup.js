@@ -784,15 +784,61 @@ function isCincL3(ctx) {
   return !!(ctx && ctx.crmId === "cinc" && ctx.level === 3);
 }
 
-// Show how many CINC leads a launch would use. Connecting and launching come
-// in the next PRs; for now this proves detection + lead-id collection.
+// CINC is connected per SITE: a broker or the site owner connects once and
+// every agent on that site dials from it. state.php answers for this page's
+// host. Launching comes in a later PR; for now the card shows the connection
+// and what a launch would use.
 async function refreshCincDialUi() {
+  try {
+    await refreshCincDialUiInner();
+  } catch (e) {
+    const status = $("cinc-dial-status");
+    if (status) status.textContent = "Could not check CINC: " + (e?.message || String(e));
+  }
+}
+
+async function refreshCincDialUiInner() {
   const status = $("cinc-dial-status");
+  const connectBtn = $("cinc-connect");
+  const disconnectBtn = $("cinc-disconnect");
   if (!status) return;
+  setVisible(connectBtn, false);
+  setVisible(disconnectBtn, false);
+  status.textContent = "Checking CINC connection…";
+
+  const state = await hsPost("crm/cinc/state.php", { host: ACTIVE_CTX?.host || "" });
+  // hsPost returns {} for a non-JSON reply (server error page): treat anything
+  // but an explicit ok as a failure, never as "PhoneBurner not connected".
+  if (!state || state.ok !== true) {
+    status.textContent = getErrorMessage(state, "Could not check the CINC connection. Try again in a moment.");
+    return;
+  }
+  if (!state.pb_ready) {
+    status.textContent = "Connect PhoneBurner first (Settings), then CINC.";
+    return;
+  }
+  if (!state.cinc_ready) {
+    status.textContent = state.needs_reconnect
+      ? "CINC needs to be reconnected for this site. A broker or the site owner can reconnect it here."
+      : "CINC isn't connected for this site yet. A broker or the site owner connects once, and every agent on the site can dial.";
+    if (connectBtn) {
+      connectBtn.textContent = state.needs_reconnect ? "Reconnect CINC" : "Connect CINC";
+      connectBtn.disabled = false;
+      setVisible(connectBtn, true);
+    }
+    return;
+  }
+  setVisible(disconnectBtn, !!state.connected_by_you);
+  const who = state.connected_by_you ? "Connected by you." : "Connected by your broker.";
+  if (state.refresh_failing) {
+    status.textContent = `${who} PhoneBurner is having trouble reaching CINC right now, so dialing may not work. Try again in a few minutes.`;
+    return;
+  }
+
   status.textContent = "Reading leads on this page…";
   const resp = await sendToBackground({ type: "CINC_GET_SELECTION" });
   if (!resp || !resp.ok) {
-    status.textContent = getErrorMessage(resp, "Could not read CINC leads.");
+    status.textContent = `${who} ${getErrorMessage(resp, "Could not read CINC leads.")}`;
     return;
   }
   const n = Array.isArray(resp.ids) ? resp.ids.length : 0;
@@ -804,7 +850,44 @@ async function refreshCincDialUi() {
   if (resp.select_all_matching) {
     text += ` CINC shows ${resp.checked_total} selected, but only leads on this page can be dialed. Raise the page size to 100 to include more.`;
   }
-  status.textContent = text + " Connecting CINC is coming soon.";
+  status.textContent = `${who} ${text} Launching is coming soon.`;
+}
+
+async function startCincOAuth() {
+  const btn = $("cinc-connect");
+  const status = $("cinc-dial-status");
+  if (btn) btn.disabled = true;
+  if (status) {
+    status.textContent = "Opening CINC sign-in…";
+    status.classList.add("loading");
+  }
+  const resp = await hsPost("crm/cinc/oauth_cinc_start.php", { host: ACTIVE_CTX?.host || "" });
+  if (status) status.classList.remove("loading");
+  if (!resp?.auth_url) {
+    const errorMsg = getErrorMessage(resp, "Could not start the CINC connection.");
+    if (status) status.textContent = errorMsg;
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+  chrome.tabs.create({ url: resp.auth_url });
+  window.close();
+}
+
+async function disconnectCinc() {
+  const confirmed = await showConfirm(
+    "Disconnect CINC for this whole site? Every agent on this CINC site will stop being able to dial from it until a broker connects again."
+  );
+  if (!confirmed) return;
+  const btn = $("cinc-disconnect");
+  if (btn) btn.disabled = true;
+  const resp = await hsPost("crm/cinc/oauth_disconnect.php", { host: ACTIVE_CTX?.host || "" });
+  if (btn) btn.disabled = false;
+  if (!resp || resp.ok !== true) {
+    await showAlert(getErrorMessage(resp, "Failed to disconnect CINC."));
+    return;
+  }
+  refreshCincDialUi();
 }
 
 function applyContextVisibility(ctx, pbConnected) {
@@ -3174,6 +3257,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     return launchCloseDialSession();
   });
   $("close-disconnect")?.addEventListener("click", disconnectClose);
+
+  // CINC (GH #307)
+  $("cinc-connect")?.addEventListener("click", startCincOAuth);
+  $("cinc-disconnect")?.addEventListener("click", disconnectCinc);
 
   // Apollo CRM
   $("apollo-dial-action")?.addEventListener("click", async () => {

@@ -103,5 +103,12 @@ return [
     // Redirect URI: {BASE_URL}/api/crm/apollo/oauth_apollo_finish.php
     'APOLLO_CLIENT_ID' => 'Client_ID',
     'APOLLO_CLIENT_SECRET' => 'Client_Secret',
+
+    // ── CINC OAuth (GH #307) ─────────────────────────────────────
+    // Issued by CINC's dev integrations team (no self-serve portal). One app
+    // for every CINC site, dev and prod; CINC registers each redirect URI.
+    // Redirect URI: {BASE_URL}/api/crm/cinc/oauth_cinc_finish.php
+    'CINC_CLIENT_ID' => 'Client_ID',
+    'CINC_CLIENT_SECRET' => 'Client_Secret',
 ];
 
