@@ -2,7 +2,7 @@
 // server/public/api/crm/cinc/cinc_helpers.php
 //
 // Shared CINC API helpers (GH #307). Used by the OAuth endpoints, state,
-// disconnect and the token keep-alive cron. Everything here is webhook-safe:
+// disconnect, launch and the token keep-alive cron. Everything here is webhook-safe:
 // no api_error()/exit — callers decide how to fail.
 //
 // CINC facts (public docs + CINC's integrations team, Dec 2026):
@@ -529,12 +529,19 @@ function cinc_refresh_locked(string $siteKey, bool $force, bool $retryRejected, 
 // Leads (launch, GH #307)
 // ---------------------------------------------------------------------------
 
+/** A CINC lead id: two letters + 32 hex (e.g. MM8FF6…), as seen on every capture. */
+function cinc_is_lead_id($id): bool {
+  return is_string($id) && (bool)preg_match('/^[A-Za-z]{2}[0-9A-Fa-f]{32}$/', $id);
+}
+
 /**
- * GET several CINC paths in parallel (a few at a time). Returns
- * [path => [$code, $json|null, $info]] in the caller's order. Tests replace
- * CINC via $GLOBALS['cinc_http'] (called once per path).
+ * GET several CINC paths in parallel (a few at a time), within an overall
+ * deadline. Returns [path => [$code, $json|null, $info]] in the caller's
+ * order. A transport error, a timeout or a 200 whose body isn't JSON comes
+ * back as code 0 with curl_error set, so callers count it as a fetch failure
+ * (never as a lead). Tests replace CINC via $GLOBALS['cinc_http'].
  */
-function cinc_get_json_multi(string $accessToken, array $paths, string $authStyle = 'bare', int $concurrency = 5, int $timeout = 20): array {
+function cinc_get_json_multi(string $accessToken, array $paths, string $authStyle = 'bare', int $concurrency = 5, int $deadlineSec = 30): array {
   $out = [];
   if (isset($GLOBALS['cinc_http']) && is_callable($GLOBALS['cinc_http'])) {
     foreach ($paths as $p) {
@@ -544,7 +551,13 @@ function cinc_get_json_multi(string $accessToken, array $paths, string $authStyl
     return $out;
   }
   $auth = $authStyle === 'bearer' ? 'Bearer ' . $accessToken : $accessToken;
+  $deadline = microtime(true) + $deadlineSec;
   foreach (array_chunk(array_values($paths), max(1, $concurrency)) as $chunk) {
+    $left = (int)ceil($deadline - microtime(true));
+    if ($left <= 0) {
+      foreach ($chunk as $p) $out[$p] = [0, null, ['http_code' => 0, 'curl_error' => 'deadline', 'raw_body' => '']];
+      continue;
+    }
     $mh = curl_multi_init();
     $handles = [];
     foreach ($chunk as $p) {
@@ -552,24 +565,40 @@ function cinc_get_json_multi(string $accessToken, array $paths, string $authStyl
       curl_setopt_array($ch, [
         CURLOPT_HTTPHEADER     => ['Accept: application/json', 'Authorization: ' . $auth],
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_CONNECTTIMEOUT => min(10, $left),
+        CURLOPT_TIMEOUT        => min(20, $left),
       ]);
       curl_multi_add_handle($mh, $ch);
-      $handles[$p] = $ch;
+      $handles[] = [$p, $ch];
     }
+    $results = []; // spl_object_id(handle) => CURLE_* result
     do {
       $status = curl_multi_exec($mh, $running);
+      // curl_error() stays empty for multi transfers: each transfer's result
+      // only arrives through curl_multi_info_read().
+      while ($msg = curl_multi_info_read($mh)) {
+        $results[spl_object_id($msg['handle'])] = (int)$msg['result'];
+      }
       if ($running) curl_multi_select($mh, 1.0);
     } while ($running && $status === CURLM_OK);
-    foreach ($handles as $p => $ch) {
+    while ($msg = curl_multi_info_read($mh)) {
+      $results[spl_object_id($msg['handle'])] = (int)$msg['result'];
+    }
+    foreach ($handles as [$p, $ch]) {
       $raw  = curl_multi_getcontent($ch);
-      $err  = curl_error($ch);
       $info = curl_getinfo($ch);
       $info['raw_body'] = is_string($raw) ? $raw : '';
-      if ($err) $info['curl_error'] = $err;
+      $res  = $results[spl_object_id($ch)] ?? -1;
       $json = is_string($raw) ? json_decode($raw, true) : null;
-      $out[$p] = [$err ? 0 : (int)($info['http_code'] ?? 0), is_array($json) ? $json : null, $info];
+      $code = (int)($info['http_code'] ?? 0);
+      if ($res !== CURLE_OK) {
+        $info['curl_error'] = $res === -1 ? 'no_result' : curl_strerror($res);
+        $code = 0;
+      } elseif ($code === 200 && !is_array($json)) {
+        $info['curl_error'] = 'unparseable_body';
+        $code = 0;
+      }
+      $out[$p] = [$code, is_array($json) ? $json : null, $info];
       curl_multi_remove_handle($mh, $ch);
       curl_close($ch);
     }
@@ -586,42 +615,80 @@ function cinc_lead_from_response($json): ?array {
 }
 
 /**
- * Does the lead carry a do-not-call label? Matches label names like
- * "DO NOT CALL", "Minor - Do not call", "DNC" (case/spacing-insensitive).
+ * Is a label name a do-not-call marker? Matches "DO NOT CALL", "Minor - Do
+ * not call", "do_not_call", "Don't Call", "DNC", "DNC list", "No Calls",
+ * "Do Not Contact", "Do Not Phone" (any case, separators).
  */
-function cinc_lead_is_dnc(array $lead): bool {
-  foreach (($lead['labels'] ?? []) as $label) {
-    $name = is_array($label) ? ($label['name'] ?? '') : $label;
-    if (!is_string($name)) continue;
-    if (preg_match('/do\s*-?\s*not\s*-?\s*call|\bdnc\b/i', $name)) return true;
+function cinc_label_means_dnc(string $name): bool {
+  $n = strtolower($name);
+  $sep = '[\s_.\-]*';
+  return (bool)preg_match(
+    '/do' . $sep . "n(?:o|')?t" . $sep . '(?:call|contact|phone|dial)'
+    . "|\\bdon'?t" . $sep . 'call'
+    . '|(?<![a-z])dnc(?![a-z])'
+    . '|\bno' . $sep . 'calls?\b/',
+    $n
+  );
+}
+
+/**
+ * Do-not-call status from the lead's labels: 'dnc', 'ok', or 'unknown' when
+ * the labels can't be read in the expected shape. FAILS CLOSED: launch skips
+ * 'unknown' too, so a shape we didn't expect never lets a DNC lead through.
+ * The single-lead shape (GET site/leads/{id}) is captured on dev at the first
+ * launch, with the label names logged, to confirm it.
+ */
+function cinc_lead_dnc_status(array $lead): string {
+  if (!array_key_exists('labels', $lead) || !is_array($lead['labels'])) return 'unknown';
+  foreach ($lead['labels'] as $label) {
+    $name = is_array($label) ? ($label['name'] ?? null) : $label;
+    if (!is_string($name)) return 'unknown';
+    if (cinc_label_means_dnc($name)) return 'dnc';
   }
-  return false;
+  return 'ok';
+}
+
+/** True when the lead's labels mark it do-not-call. */
+function cinc_lead_is_dnc(array $lead): bool {
+  return cinc_lead_dnc_status($lead) === 'dnc';
 }
 
 /**
  * Normalize a CINC lead for a PhoneBurner dial session, or return a skip
- * reason. Shape (sandbox capture 2026-12-22): id, info.status,
- * info.contact.{first_name,last_name,email,phone_numbers{cell_phone,
- * home_phone,work_phone},mailing_address{street,city,state,postal_or_zip}},
- * labels[{name}].
- * Returns ['ok' => array] or ['skip' => 'dnc'|'no_phone'|'trash'|'bad_lead'].
+ * reason. id, info.status and info.contact.{first_name, last_name, email,
+ * phone_numbers.{cell_phone, home_phone, work_phone}} are from the sandbox
+ * capture (docs/crm-payloads/cinc). labels[].name and
+ * info.contact.mailing_address.{street, city, state, postal_or_zip} come from
+ * CINC's docs and are confirmed by the dev single-lead capture.
+ * Returns ['ok' => array] or ['skip' => 'dnc'|'dnc_unknown'|'no_phone'|'trash'|'bad_lead'].
+ * ok also carries automation_allowed (CINC's regulations.allows_phone_automation;
+ * meaning not confirmed with CINC yet, so it's reported, not acted on).
  */
 function cinc_normalize_lead(?array $lead): array {
-  if (!is_array($lead) || !is_string($lead['id'] ?? null) || !preg_match('/^[A-Za-z0-9]{6,64}$/', $lead['id'])) {
+  if (!is_array($lead) || !cinc_is_lead_id($lead['id'] ?? null)) {
     return ['skip' => 'bad_lead'];
   }
   $info    = is_array($lead['info'] ?? null) ? $lead['info'] : [];
   $contact = is_array($info['contact'] ?? null) ? $info['contact'] : [];
   if (strtolower((string)($info['status'] ?? '')) === 'trash') return ['skip' => 'trash'];
-  if (cinc_lead_is_dnc($lead)) return ['skip' => 'dnc'];
+  $dnc = cinc_lead_dnc_status($lead);
+  if ($dnc === 'dnc') return ['skip' => 'dnc'];
+  if ($dnc === 'unknown') return ['skip' => 'dnc_unknown'];
 
+  // Compare as 10-digit US numbers so "(202) 555-0123" and "2025550123" are one.
+  $digits = function ($p) {
+    $d = preg_replace('/\D/', '', (string)$p);
+    return (strlen($d) === 11 && $d[0] === '1') ? substr($d, 1) : $d;
+  };
   $nums = is_array($contact['phone_numbers'] ?? null) ? $contact['phone_numbers'] : [];
-  $phones = [];
-  foreach (['cell_phone', 'home_phone', 'work_phone'] as $k) {
+  $phones = []; // [number, PB phone_type (1 home, 2 work, 3 cell), label]
+  $seen = [];
+  foreach ([['cell_phone', '3', 'Cell'], ['home_phone', '1', 'Home'], ['work_phone', '2', 'Work']] as [$k, $type, $label]) {
     $p = trim((string)($nums[$k] ?? ''));
-    if ($p !== '' && preg_match('/\d{7,}/', preg_replace('/\D/', '', $p)) && !in_array($p, $phones, true)) {
-      $phones[] = $p;
-    }
+    $d = $digits($p);
+    if ($p === '' || strlen($d) < 7 || isset($seen[$d])) continue;
+    $seen[$d] = true;
+    $phones[] = [$p, $type, $label];
   }
   if (!$phones) return ['skip' => 'no_phone'];
 
@@ -633,13 +700,21 @@ function cinc_normalize_lead(?array $lead): array {
     }
   }
 
+  // Objects, not strings: PhoneBurner drops bare-string additional phones.
+  $additional = [];
+  foreach (array_slice($phones, 1) as [$num, $type, $label]) {
+    $additional[] = ['number' => $num, 'phone_type' => $type, 'phone_label' => $label];
+  }
+  $auto = $lead['regulations']['allows_phone_automation'] ?? null;
+
   return ['ok' => [
-    'id'         => $lead['id'],
-    'first_name' => trim((string)($contact['first_name'] ?? '')),
-    'last_name'  => trim((string)($contact['last_name'] ?? '')),
-    'email'      => trim((string)($contact['email'] ?? '')),
-    'phone'      => $phones[0],
-    'additional' => array_slice($phones, 1),
-    'address'    => $addr ?: null,
+    'id'                 => $lead['id'],
+    'first_name'         => trim((string)($contact['first_name'] ?? '')),
+    'last_name'          => trim((string)($contact['last_name'] ?? '')),
+    'email'              => trim((string)($contact['email'] ?? '')),
+    'phone'              => $phones[0][0],
+    'additional'         => $additional,
+    'address'            => $addr ?: null,
+    'automation_allowed' => is_bool($auto) ? $auto : null,
   ]];
 }

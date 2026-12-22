@@ -45,13 +45,18 @@ $leadIds = $data['lead_ids'] ?? [];
 if (!is_array($leadIds)) $leadIds = [];
 $leadIds = array_values(array_unique(array_filter(array_map(function ($id) {
   $id = trim((string)$id);
-  return preg_match('/^[A-Za-z0-9]{6,64}$/', $id) ? $id : '';
+  return cinc_is_lead_id($id) ? $id : '';
 }, $leadIds))));
 if (!$leadIds) {
   api_error('No leads selected. Check the leads you want to call.', 'bad_request', 400);
 }
 $truncated = count($leadIds) > CINC_LAUNCH_MAX;
 if ($truncated) $leadIds = array_slice($leadIds, 0, CINC_LAUNCH_MAX);
+
+// The whole site shares one CINC token (and CINC's rate limit for it), so cap
+// launches per SITE too: one caller sending made-up ids can't drown out the
+// brokerage's real agents.
+rate_limit_or_fail('cinc_site_' . $siteKey, 30);
 
 // -----------------------------------------------------------------------------
 // The site's shared CINC token
@@ -77,17 +82,28 @@ $paths = [];
 foreach ($leadIds as $id) $paths[$id] = 'site/leads/' . $id;
 $t0 = microtime(true);
 $fetched = cinc_get_json_multi($token, array_values($paths), $authStyle);
+
+// Every lead 401: the access token was revoked before it expired. Refresh once
+// and retry, rather than telling the rep to "try again" forever.
+$all401 = true;
+foreach ($fetched as [$code]) { if ($code !== 401) { $all401 = false; break; } }
+if ($all401 && $fetched) {
+  $token2 = cinc_get_access_token($siteKey, $why, true, false, 0);
+  api_log('cinc_launch.retry_after_401', ['site_key' => substr($siteKey, 0, 12), 'refreshed' => $token2 !== null, 'reason' => $why]);
+  if ($token2 !== null) $fetched = cinc_get_json_multi($token2, array_values($paths), $authStyle);
+}
 $fetchMs = (int)round((microtime(true) - $t0) * 1000);
 
-$counts = ['selected' => count($leadIds), 'fetched' => 0, 'fetch_failed' => 0,
-           'dnc' => 0, 'no_phone' => 0, 'trash' => 0, 'bad_lead' => 0];
+$counts = ['selected' => count($leadIds), 'fetched' => 0, 'fetch_failed' => 0, 'not_found' => 0,
+           'dnc' => 0, 'dnc_unknown' => 0, 'no_phone' => 0, 'trash' => 0, 'bad_lead' => 0,
+           'automation_not_allowed' => 0];
 $leads = [];
 $captured = false;
 $loggedFailure = false;
 foreach ($leadIds as $id) {
   list($code, $json, $info) = $fetched[$paths[$id]] ?? [0, null, ['curl_error' => 'not_fetched']];
   if ($code !== 200) {
-    $counts['fetch_failed']++;
+    $counts[$code === 404 ? 'not_found' : 'fetch_failed']++;
     if (!$loggedFailure) { // first failure only: no log spam during an outage
       cinc_log_failure('cinc_launch.lead_fetch_failed', $info, $json, ['client_id_hash' => $cidHash, 'site_key' => substr($siteKey, 0, 12)]);
       $loggedFailure = true;
@@ -95,9 +111,28 @@ foreach ($leadIds as $id) {
     continue;
   }
   $counts['fetched']++;
-  if (!$captured) { pb_dev_payload_capture('cinc_site_lead', $json); $captured = true; }
-  $n = cinc_normalize_lead(cinc_lead_from_response($json));
+  $leadObj = cinc_lead_from_response($json);
+  if (!$captured) {
+    // Dev only: the single-lead shape, plus the label NAMES unmasked (broker-
+    // defined tags, not lead data) so the do-not-call match can be checked
+    // against what CINC really sends.
+    pb_dev_payload_capture('cinc_site_lead', $json);
+    if (cinc_is_dev_install() && is_array($leadObj)) {
+      $names = [];
+      foreach ((is_array($leadObj['labels'] ?? null) ? $leadObj['labels'] : []) as $lb) {
+        $names[] = is_array($lb) ? ($lb['name'] ?? '?') : (is_string($lb) ? $lb : '?');
+      }
+      api_log('cinc_launch.dev_label_shape', [
+        'has_labels_key' => array_key_exists('labels', $leadObj),
+        'label_names'    => array_slice($names, 0, 20),
+        'lead_keys'      => array_slice(array_keys($leadObj), 0, 30),
+      ]);
+    }
+    $captured = true;
+  }
+  $n = cinc_normalize_lead($leadObj);
   if (isset($n['skip'])) { $counts[$n['skip']]++; continue; }
+  if ($n['ok']['automation_allowed'] === false) $counts['automation_not_allowed']++;
   $leads[] = $n['ok'];
 }
 
@@ -108,12 +143,24 @@ api_log('cinc_launch.fetched', [
   'truncated'      => $truncated,
   'fetch_ms'       => $fetchMs,
 ]);
+// Mostly made-up ids: someone probing, not a rep who just checked rows.
+if ($counts['not_found'] > 0 && $counts['not_found'] * 2 > $counts['selected']) {
+  api_log('cinc_launch.suspicious_ids', ['client_id_hash' => $cidHash, 'site_key' => substr($siteKey, 0, 12), 'not_found' => $counts['not_found'], 'selected' => $counts['selected']]);
+}
 
 if (!$leads) {
-  $why = $counts['fetch_failed'] === $counts['selected']
-    ? 'PhoneBurner couldn\'t read these leads from CINC. Try again in a moment.'
-    : 'None of the selected leads can be dialed (do-not-call, no phone number, or in the trash).';
-  api_error($why, 'bad_request', 400, ['counts' => $counts]);
+  $failed = $counts['fetch_failed'] + $counts['not_found'];
+  if ($failed === $counts['selected']) {
+    api_error('PhoneBurner couldn\'t read these leads from CINC. Try again in a moment.', 'cinc_unavailable', 502, ['counts' => $counts]);
+  }
+  $reasons = [];
+  if ($counts['dnc']) $reasons[] = $counts['dnc'] . ' marked do not call';
+  if ($counts['dnc_unknown']) $reasons[] = $counts['dnc_unknown'] . ' whose do-not-call status couldn\'t be checked';
+  if ($counts['no_phone']) $reasons[] = $counts['no_phone'] . ' with no phone number';
+  if ($counts['trash']) $reasons[] = $counts['trash'] . ' in the trash';
+  if ($failed) $reasons[] = $failed . ' CINC couldn\'t load';
+  if ($counts['bad_lead']) $reasons[] = $counts['bad_lead'] . ' CINC returned in an unexpected format';
+  api_error('None of the selected leads can be dialed: ' . implode(', ', $reasons) . '.', 'bad_request', 400, ['counts' => $counts]);
 }
 
 // -----------------------------------------------------------------------------
@@ -129,31 +176,32 @@ $navHost = ($pageHost !== '' && cinc_normalize_host($pageHost) === $siteHost) ? 
 $session_token = bin2hex(random_bytes(16));
 $pbContacts = [];
 $contacts_map = [];
-foreach ($leads as $l) {
+foreach ($leads as $c) {
   $pbContact = [
-    'first_name'        => $l['first_name'],
-    'last_name'         => $l['last_name'],
-    'phone'             => $l['phone'],
-    'email'             => $l['email'] !== '' ? $l['email'] : null,
-    'external_id'       => $l['id'],
-    'external_crm_data' => [['crm_id' => $l['id'], 'crm_name' => 'cinc']],
+    'first_name'        => $c['first_name'],
+    'last_name'         => $c['last_name'],
+    'phone'             => $c['phone'],
+    'email'             => $c['email'] !== '' ? $c['email'] : null,
+    'external_id'       => $c['id'],
+    'external_crm_data' => [['crm_id' => $c['id'], 'crm_name' => 'cinc']],
   ];
-  if ($l['additional']) $pbContact['additional_phone'] = $l['additional'];
-  $pbContact += pb_address_fields($l['address']);
+  if ($c['additional']) $pbContact['additional_phone'] = $c['additional']; // objects (see cinc_normalize_lead)
+  // Address: only the fields the CRM returned — see pb_address_fields() in utils.php.
+  $pbContact += pb_address_fields($c['address'] ?? null);
   $pbContacts[] = $pbContact;
 
   // contacts_map key MUST equal the crm_id sent to PhoneBurner.
-  $contacts_map[$l['id']] = [
-    'name'           => trim($l['first_name'] . ' ' . $l['last_name']),
-    'first_name'     => $l['first_name'],
-    'last_name'      => $l['last_name'],
-    'phone'          => $l['phone'],
-    'email'          => $l['email'],
+  $contacts_map[$c['id']] = [
+    'name'           => trim($c['first_name'] . ' ' . $c['last_name']),
+    'first_name'     => $c['first_name'],
+    'last_name'      => $c['last_name'],
+    'phone'          => $c['phone'],
+    'email'          => $c['email'],
     'source_url'     => $sourceUrl !== '' ? $sourceUrl : null,
     'source_label'   => (string)($data['context']['title'] ?? '') ?: null,
     'crm_name'       => 'cinc',
-    'crm_identifier' => $l['id'],
-    'record_url'     => 'https://' . $navHost . '/dashboard/spa#leads/details/' . rawurlencode($l['id']) . '/',
+    'crm_identifier' => $c['id'],
+    'record_url'     => 'https://' . $navHost . '/dashboard/spa#leads/details/' . rawurlencode($c['id']) . '/',
   ];
 }
 

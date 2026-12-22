@@ -23,7 +23,9 @@ let BASE_URL = BASE_URLS[DEFAULT_ENV];
 // (e.g. Forth) in detectCrmContext so they stay invisible to prod customers.
 let CURRENT_ENV = DEFAULT_ENV;
 
-chrome.storage.local.get(["pb_env_override"]).then((res) => {
+// Kept as a promise: handlers that depend on env gates (CINC is devOnly) wait
+// for it, since this script can get a message before storage resolves.
+const CONTENT_ENV_READY = chrome.storage.local.get(["pb_env_override"]).then((res) => {
   const env = res?.pb_env_override;
   if (env === "prod" || env === "dev") {
     BASE_URL = BASE_URLS[env];
@@ -38,7 +40,8 @@ chrome.storage.local.get(["pb_env_override"]).then((res) => {
 
 // CRMs on the customer's own domain (CINC) are recognized by a host the
 // background remembered. Load the list, and re-detect when it's learned.
-crmLoadLearnedHosts().then(() => refreshCrmContext());
+const CONTENT_HOSTS_READY = crmLoadLearnedHosts().then(() => refreshCrmContext());
+const CONTENT_CRM_READY = Promise.all([CONTENT_ENV_READY, CONTENT_HOSTS_READY]).catch(() => {});
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes[CRM_LEARNED_HOSTS_KEY]) return;
@@ -3246,54 +3249,65 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // those; otherwise every rendered row (CINC pages server-side, so that's the
   // current page). CINC's "select all in current search" selects leads that
   // aren't on the page; we can't see those ids, so report the count and let
-  // the popup tell the rep. On a lead page, launch the lead in the URL hash.
+  // the popup tell the rep. On a lead page with nothing checked, launch the
+  // lead in the URL hash.
   if (msg && msg.type === "CINC_GET_SELECTED_IDS") {
-    try {
-      var cincCtx = CURRENT_CRM_CONTEXT || detectCrmContext();
-      if (cincCtx.crmId !== "cinc") {
-        sendResponse({ error: "Not on a CINC page." });
-        return true;
-      }
+    // Wait for the env + learned hosts: on a fresh injection the synchronous
+    // detection ran before either loaded and saw a "generic" page.
+    CONTENT_CRM_READY.then(function () {
+      try {
+        var cincCtx = detectCrmContext();
+        if (cincCtx.crmId !== "cinc") {
+          sendResponse({ error: "Not on a CINC page." });
+          return;
+        }
 
-      var cincBoxes = document.querySelectorAll('#leadslist input[type="checkbox"][id^="customcheckbox-"]');
-      var cincSelected = [];
-      var cincAll = [];
-      for (var ci = 0; ci < cincBoxes.length; ci++) {
-        var cid = (cincBoxes[ci].id || "").slice("customcheckbox-".length);
-        if (!/^[A-Za-z0-9]{6,64}$/.test(cid)) continue;
-        if (cincAll.indexOf(cid) === -1) cincAll.push(cid);
-        if (cincBoxes[ci].checked && cincSelected.indexOf(cid) === -1) cincSelected.push(cid);
-      }
+        var cincBoxes = document.querySelectorAll('#leadslist input[type="checkbox"][id^="customcheckbox-"]');
+        var cincSelected = [];
+        var cincAll = [];
+        for (var ci = 0; ci < cincBoxes.length; ci++) {
+          var cid = (cincBoxes[ci].id || "").slice("customcheckbox-".length);
+          if (!/^[A-Za-z]{2}[0-9A-Fa-f]{32}$/.test(cid)) continue;
+          if (cincAll.indexOf(cid) === -1) cincAll.push(cid);
+          if (cincBoxes[ci].checked && cincSelected.indexOf(cid) === -1) cincSelected.push(cid);
+        }
 
-      var cincIds = cincSelected.length > 0 ? cincSelected : cincAll;
-      var cincSource = cincSelected.length > 0 ? "selected" : "page";
-
-      if (cincIds.length === 0) {
-        var cincHashMatch = (window.location.hash || "").match(/leads\/details\/([A-Za-z0-9]{6,64})/);
-        if (cincHashMatch) {
+        // On a lead's own page (#leads/details/{id}) with nothing checked, the
+        // lead on screen is the one to dial, even if CINC keeps the (hidden)
+        // leads table in the page.
+        var cincHashMatch = (window.location.hash || "").match(/leads\/details\/([A-Za-z]{2}[0-9A-Fa-f]{32})/);
+        var cincIds;
+        var cincSource;
+        if (cincSelected.length > 0) {
+          cincIds = cincSelected;
+          cincSource = "selected";
+        } else if (cincHashMatch) {
           cincIds = [cincHashMatch[1]];
           cincSource = "record";
+        } else {
+          cincIds = cincAll;
+          cincSource = "page";
         }
+
+        // CINC's own "N leads are selected" counter. Larger than what we found
+        // checked on the page means "select all in current search" was used.
+        var cincTotalEl = document.querySelector(".js-checked-total");
+        var cincCheckedTotal = cincTotalEl ? parseInt(cincTotalEl.textContent, 10) || 0 : 0;
+
+        sendResponse({
+          ids: cincIds,
+          id_type: "lead",
+          source: cincSource,
+          checked_total: cincCheckedTotal,
+          select_all_matching: cincCheckedTotal > cincSelected.length,
+          url: window.location.href,
+          title: document.title || "",
+        });
+      } catch (e) {
+        sendResponse({ error: e && e.message ? e.message : String(e) });
       }
-
-      // CINC's own "N leads are selected" counter. Larger than what we found
-      // checked on the page means "select all in current search" was used.
-      var cincTotalEl = document.querySelector(".js-checked-total");
-      var cincCheckedTotal = cincTotalEl ? parseInt(cincTotalEl.textContent, 10) || 0 : 0;
-
-      sendResponse({
-        ids: cincIds,
-        id_type: "lead",
-        source: cincSource,
-        checked_total: cincCheckedTotal,
-        select_all_matching: cincCheckedTotal > cincSelected.length,
-        url: window.location.href,
-        title: document.title || "",
-      });
-    } catch (e) {
-      sendResponse({ error: e && e.message ? e.message : String(e) });
-    }
-    return true;
+    });
+    return true; // async response
   }
 
   if (msg && msg.type === "CLOSE_GET_SELECTED_IDS") {

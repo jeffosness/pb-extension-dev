@@ -1644,7 +1644,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
 
         await registerSessionForTab(cincTab.id, sessionToken, tempCode, BASE_URL);
-        chrome.windows.create({ url: dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
+        // The popup opens the dialer window itself, AFTER it has shown the
+        // skipped-leads summary: opening it here would take focus and close
+        // the popup before the rep sees what was skipped.
         return sendResponse({
           ok: true,
           sessionToken,
@@ -1652,6 +1654,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           contacts_sent: resp.contacts_sent,
           skipped: resp.skipped,
           counts: resp.counts,
+          truncated: !!resp.truncated,
         });
       }
 
