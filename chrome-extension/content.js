@@ -36,6 +36,16 @@ chrome.storage.local.get(["pb_env_override"]).then((res) => {
   }
 });
 
+// CRMs on the customer's own domain (CINC) are recognized by a host the
+// background remembered. Load the list, and re-detect when it's learned.
+crmLoadLearnedHosts().then(() => refreshCrmContext());
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes[CRM_LEARNED_HOSTS_KEY]) return;
+  crmSetLearnedHosts(changes[CRM_LEARNED_HOSTS_KEY].newValue);
+  refreshCrmContext();
+});
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes.pb_env_override) return;
   const env = changes.pb_env_override.newValue;
@@ -72,8 +82,7 @@ function detectCrmContext() {
   for (const crm of CRM_REGISTRY) {
     // devOnly providers (e.g. Forth) stay invisible outside dev.
     if (crm.devOnly && CURRENT_ENV !== "dev") continue;
-    const matches = Array.isArray(crm.hostMatch) ? crm.hostMatch : [crm.hostMatch];
-    if (matches.some((m) => m && host.includes(m))) {
+    if (crmHostMatches(crm, host)) {
       crmId = crm.id;
       level = crm.level || 1;
       crmName = crm.displayName || host;
@@ -1162,10 +1171,7 @@ function hashRoutingCrmFor(hostname) {
     if (!crm.hashRouting) continue;
     // Same gate as detectCrmContext: devOnly providers don't exist outside dev.
     if (crm.devOnly && CURRENT_ENV !== "dev") continue;
-    var matches = Array.isArray(crm.hostMatch) ? crm.hostMatch : [crm.hostMatch];
-    for (var j = 0; j < matches.length; j++) {
-      if (matches[j] && host.indexOf(matches[j]) !== -1) return crm;
-    }
+    if (crmHostMatches(crm, host)) return crm;
   }
   return null;
 }
@@ -3225,6 +3231,62 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         ids: forthIds,
         id_type: "contact",
+        url: window.location.href,
+        title: document.title || "",
+      });
+    } catch (e) {
+      sendResponse({ error: e && e.message ? e.message : String(e) });
+    }
+    return true;
+  }
+
+  // --- CINC L3 lead ID extraction (GH #307) ---
+  // Each lead row on the leads table has <input id="customcheckbox-{leadId}">,
+  // and the lead id is the API lead id. If any rows are checked, launch only
+  // those; otherwise every rendered row (CINC pages server-side, so that's the
+  // current page). CINC's "select all in current search" selects leads that
+  // aren't on the page; we can't see those ids, so report the count and let
+  // the popup tell the rep. On a lead page, launch the lead in the URL hash.
+  if (msg && msg.type === "CINC_GET_SELECTED_IDS") {
+    try {
+      var cincCtx = CURRENT_CRM_CONTEXT || detectCrmContext();
+      if (cincCtx.crmId !== "cinc") {
+        sendResponse({ error: "Not on a CINC page." });
+        return true;
+      }
+
+      var cincBoxes = document.querySelectorAll('#leadslist input[type="checkbox"][id^="customcheckbox-"]');
+      var cincSelected = [];
+      var cincAll = [];
+      for (var ci = 0; ci < cincBoxes.length; ci++) {
+        var cid = (cincBoxes[ci].id || "").slice("customcheckbox-".length);
+        if (!/^[A-Za-z0-9]{6,64}$/.test(cid)) continue;
+        if (cincAll.indexOf(cid) === -1) cincAll.push(cid);
+        if (cincBoxes[ci].checked && cincSelected.indexOf(cid) === -1) cincSelected.push(cid);
+      }
+
+      var cincIds = cincSelected.length > 0 ? cincSelected : cincAll;
+      var cincSource = cincSelected.length > 0 ? "selected" : "page";
+
+      if (cincIds.length === 0) {
+        var cincHashMatch = (window.location.hash || "").match(/leads\/details\/([A-Za-z0-9]{6,64})/);
+        if (cincHashMatch) {
+          cincIds = [cincHashMatch[1]];
+          cincSource = "record";
+        }
+      }
+
+      // CINC's own "N leads are selected" counter. Larger than what we found
+      // checked on the page means "select all in current search" was used.
+      var cincTotalEl = document.querySelector(".js-checked-total");
+      var cincCheckedTotal = cincTotalEl ? parseInt(cincTotalEl.textContent, 10) || 0 : 0;
+
+      sendResponse({
+        ids: cincIds,
+        id_type: "lead",
+        source: cincSource,
+        checked_total: cincCheckedTotal,
+        select_all_matching: cincCheckedTotal > cincSelected.length,
         url: window.location.href,
         title: document.title || "",
       });
