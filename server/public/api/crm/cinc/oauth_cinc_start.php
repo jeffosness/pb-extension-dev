@@ -16,7 +16,6 @@ require_once __DIR__ . '/../../core/bootstrap.php';
 require_once __DIR__ . '/../../../utils.php';
 require_once __DIR__ . '/cinc_helpers.php';
 
-$cfg  = cfg();
 $data = json_input();
 
 $client_id = get_client_id_or_fail($data);
@@ -25,8 +24,8 @@ rate_limit_or_fail($client_id, 30);
 // write unlimited OAuth state files.
 rate_limit_or_fail(rate_limit_ip_key(), 20);
 
-$cincClientId = $cfg['CINC_CLIENT_ID'] ?? null;
-$redirect     = cinc_redirect_uri();
+list($cincClientId) = cinc_client_credentials();
+$redirect = cinc_redirect_uri();
 if (!$cincClientId || !$redirect) {
     api_log('cinc_oauth_start.error.misconfigured', [
         'has_cinc_client_id' => (bool)$cincClientId,
@@ -68,6 +67,9 @@ $url = CINC_AUTH_BASE . 'authorize?' . http_build_query($params, '', '&', PHP_QU
 api_log('cinc_oauth_start.ok', [
     'client_id_hash' => substr(hash('sha256', (string)$client_id), 0, 12),
     'has_domain'     => $domain !== null,
+    // Same key finish logs for the site CINC reports, so a page-host vs
+    // CINC-host mismatch shows up side by side.
+    'domain_site_key' => $domain !== null ? substr(cinc_site_key($domain), 0, 12) : null,
 ]);
 
 api_ok_flat([

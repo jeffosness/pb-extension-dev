@@ -16,11 +16,12 @@
 //     idle sites connected.
 //   - Only a broker / admin / site owner can authorize, and the token covers
 //     the whole site. So there is ONE connection per site (utils.php
-//     save_cinc_site_tokens), shared by the site's agents. Several requests can
+//     save_cinc_site_tokens), shared by the site's agents. Many requests can
 //     hit it at once, so every refresh/connect/disconnect runs under
-//     cinc_with_site_lock().
-//   - API base https://public.cincapi.com/v2/. Requests carry
-//     `Authorization: <access-token>` (CINC's own example shows the bare token).
+//     cinc_with_site_lock(), which FAILS CLOSED (never runs unlocked).
+//   - API base https://public.cincapi.com/v2/. CINC's own example sends the
+//     bare token as `Authorization: <token>`; finish falls back to
+//     `Bearer <token>` on a 401 and stores whichever worked (auth_style).
 //   - GET site/me returns the authorizing agent, whose info.url is
 //     "<site host>/dashboard/spa#settings/..." — that host identifies the site.
 
@@ -35,30 +36,75 @@ if (!defined('CINC_SCOPES')) define('CINC_SCOPES', 'api:read api:create api:upda
 // The cron refreshes a site whose token hasn't been refreshed for this long,
 // well inside CINC's 30-day idle expiry.
 if (!defined('CINC_CRON_REFRESH_AFTER')) define('CINC_CRON_REFRESH_AFTER', 7 * 86400);
+// After a failed refresh, other requests for that site don't call CINC again
+// for this long (they use the old access token while it's still valid, or
+// fail fast), so an outage can't queue a whole brokerage behind the lock.
+if (!defined('CINC_REFRESH_BACKOFF')) define('CINC_REFRESH_BACKOFF', 60);
+// Longest a request waits for another request's refresh before giving up.
+if (!defined('CINC_LOCK_WAIT')) define('CINC_LOCK_WAIT', 25);
 
 function cinc_redirect_uri(): ?string {
   $base = cfg()['BASE_URL'] ?? null;
   return $base ? rtrim($base, '/') . '/api/crm/cinc/oauth_cinc_finish.php' : null;
 }
 
+/** [client_id, client_secret] from config.php, or [null, null]. Tests can override. */
+function cinc_client_credentials(): array {
+  if (isset($GLOBALS['cinc_test_credentials']) && is_array($GLOBALS['cinc_test_credentials'])) {
+    return $GLOBALS['cinc_test_credentials'];
+  }
+  $cfg = cfg();
+  return [$cfg['CINC_CLIENT_ID'] ?? null, $cfg['CINC_CLIENT_SECRET'] ?? null];
+}
+
+/** True on the dev install (path-based, like pb_dev_payload_capture). */
+function cinc_is_dev_install(): bool {
+  return strpos(str_replace('\\', '/', __DIR__), 'pb-extension-dev/') !== false;
+}
+
+/**
+ * POST to CINC's token endpoint. Returns [$info, $decoded] like
+ * http_post_form_info. Tests replace it via $GLOBALS['cinc_token_post'].
+ */
+function cinc_token_post(array $fields): array {
+  if (isset($GLOBALS['cinc_token_post']) && is_callable($GLOBALS['cinc_token_post'])) {
+    return ($GLOBALS['cinc_token_post'])($fields);
+  }
+  return http_post_form_info(CINC_AUTH_BASE . 'token', $fields);
+}
+
 /**
  * One CINC API call. Returns [$httpCode, $decodedJson|null, $rawBody, $info].
  * $info carries raw_body (and curl_error on a transport failure) so
- * describe_api_failure() can log CINC's own error text.
+ * describe_api_failure() can log CINC's own error text, plus the
+ * WWW-Authenticate and Content-Type response headers (a 401 for the wrong
+ * auth style often only says why in WWW-Authenticate).
  */
-function cinc_http(string $method, string $path, string $accessToken, ?array $body = null, int $timeoutSec = 20): array {
+function cinc_http(string $method, string $path, string $accessToken, ?array $body = null, int $timeoutSec = 20, string $authStyle = 'bare'): array {
   $ch = curl_init(CINC_API_BASE . ltrim($path, '/'));
-  $headers = ['Accept: application/json', 'Authorization: ' . $accessToken];
+  $auth = $authStyle === 'bearer' ? 'Bearer ' . $accessToken : $accessToken;
+  $headers = ['Accept: application/json', 'Authorization: ' . $auth];
   if ($body !== null) {
     $headers[] = 'Content-Type: application/json';
     curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
   }
+  $respHeaders = [];
   curl_setopt_array($ch, [
     CURLOPT_CUSTOMREQUEST  => $method,
     CURLOPT_HTTPHEADER     => $headers,
     CURLOPT_RETURNTRANSFER => true,
     CURLOPT_CONNECTTIMEOUT => 10,
     CURLOPT_TIMEOUT        => $timeoutSec,
+    CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$respHeaders) {
+      $parts = explode(':', $line, 2);
+      if (count($parts) === 2) {
+        $name = strtolower(trim($parts[0]));
+        if ($name === 'www-authenticate' || $name === 'content-type') {
+          $respHeaders[$name] = substr(trim($parts[1]), 0, 200);
+        }
+      }
+      return strlen($line);
+    },
   ]);
   $raw  = curl_exec($ch);
   $err  = curl_error($ch);
@@ -69,35 +115,48 @@ function cinc_http(string $method, string $path, string $accessToken, ?array $bo
   }
   $raw = is_string($raw) ? $raw : '';
   $info['raw_body'] = $raw;
+  $info['resp_headers'] = $respHeaders;
   $json = json_decode($raw, true);
   return [(int)($info['http_code'] ?? 0), is_array($json) ? $json : null, $raw, $info];
 }
 
-/** Log a failed CINC call with CINC's own error text (never just the code). */
+/**
+ * Log a failed CINC call with CINC's own error text (never just the code).
+ * body_snippet is redacted by api_log, so a non-JSON error body would vanish;
+ * on DEV only, the first 300 chars (tokens scrubbed) go under dev_body_head.
+ */
 function cinc_log_failure(string $event, ?array $info, $json, array $extra = []): void {
   $f = describe_api_failure($info, $json);
-  _pb_write_api_log($event, $extra + [
-    'status'       => $f['status'],
-    'provider_msg' => $f['message'],
-    'response'     => $f['response'],
-    'body_snippet' => $f['body_snippet'],
-    'curl_error'   => $f['curl_error'],
-  ]);
+  $fields = $extra + [
+    'status'           => $f['status'],
+    'provider_msg'     => $f['message'],
+    'response'         => $f['response'],
+    'body_snippet'     => $f['body_snippet'],
+    'curl_error'       => $f['curl_error'],
+    'www_authenticate' => $info['resp_headers']['www-authenticate'] ?? null,
+    'content_type'     => $info['resp_headers']['content-type'] ?? null,
+  ];
+  if (cinc_is_dev_install() && is_string($info['raw_body'] ?? null) && $info['raw_body'] !== '') {
+    $fields['dev_body_head'] = _pb_scrub_tokens(substr($info['raw_body'], 0, 300));
+  }
+  _pb_write_api_log($event, $fields);
 }
 
 /**
  * Normalize a token-endpoint response (authorization_code or refresh_token
  * grant). Returns null unless it carries an access token. refresh_token is
  * only present when CINC issued one (on refresh it may not rotate).
+ *   expires_at        — when we refresh (a minute early)
+ *   access_expires_at — when the access token really expires
  */
 function cinc_tokens_from_response($json, int $now): ?array {
   if (!is_array($json) || empty($json['access_token']) || !is_string($json['access_token'])) return null;
-  $expiresIn = isset($json['expires_in']) ? (int)$json['expires_in'] : 900;
+  $expiresIn = isset($json['expires_in']) ? max(1, (int)$json['expires_in']) : 900;
   $out = [
-    'access_token' => $json['access_token'],
-    // Refresh a minute early so a token never expires mid-request.
-    'expires_at'   => $now + max(60, $expiresIn) - 60,
-    'refreshed_at' => $now,
+    'access_token'      => $json['access_token'],
+    'expires_at'        => $now + max(30, $expiresIn - 60),
+    'access_expires_at' => $now + $expiresIn,
+    'refreshed_at'      => $now,
   ];
   if (!empty($json['refresh_token']) && is_string($json['refresh_token'])) {
     $out['refresh_token'] = $json['refresh_token'];
@@ -119,6 +178,14 @@ function cinc_me_agent($json): ?array {
 function cinc_site_host_from_agent(?array $agent): ?string {
   $url = $agent['info']['url'] ?? null;
   return cinc_normalize_host($url);
+}
+
+/** The agent's login email (lowercased), or null. */
+function cinc_agent_email(?array $agent): ?string {
+  $e = $agent['info']['contact']['email'] ?? null;
+  if (!is_string($e)) return null;
+  $e = strtolower(trim($e));
+  return filter_var($e, FILTER_VALIDATE_EMAIL) ? $e : null;
 }
 
 /**
@@ -144,101 +211,195 @@ function cinc_agent_roles(?array $agent): array {
  * site's token file (connect, refresh, disconnect) goes through here, so two
  * agents can never spend the same refresh token and a refresh can never
  * resurrect a connection that was just disconnected.
+ *
+ * Fails CLOSED: if the lock can't be opened or isn't acquired within
+ * $waitSec, it throws RuntimeException('cinc_lock_unavailable') and $fn never
+ * runs. Re-entrant within one request (a nested call for the same site runs
+ * $fn directly instead of deadlocking on its own lock).
  */
-function cinc_with_site_lock(string $siteKey, callable $fn) {
+function cinc_with_site_lock(string $siteKey, callable $fn, int $waitSec = CINC_LOCK_WAIT) {
+  static $held = [];
+  if (isset($held[$siteKey])) return $fn();
+
   $path = cinc_site_token_path($siteKey) . '.lock';
   $old  = umask(0077);
   $fh   = @fopen($path, 'c');
   umask($old);
   if ($fh === false) {
-    _pb_write_api_log('cinc_token_lock.unavailable', ['site_key' => substr($siteKey, 0, 12)]);
-    return $fn();
+    _pb_write_api_log('cinc_token_lock.unavailable', ['site_key' => substr($siteKey, 0, 12), 'why' => 'open']);
+    throw new RuntimeException('cinc_lock_unavailable');
   }
+  $deadline = microtime(true) + max(0, $waitSec);
+  while (!flock($fh, LOCK_EX | LOCK_NB)) {
+    if (microtime(true) >= $deadline) {
+      fclose($fh);
+      _pb_write_api_log('cinc_token_lock.unavailable', ['site_key' => substr($siteKey, 0, 12), 'why' => 'timeout']);
+      throw new RuntimeException('cinc_lock_unavailable');
+    }
+    usleep(100000);
+  }
+  $held[$siteKey] = true;
   try {
-    flock($fh, LOCK_EX);
     return $fn();
   } finally {
+    unset($held[$siteKey]);
     flock($fh, LOCK_UN);
     fclose($fh);
   }
 }
 
+/** Is the stored access token still really valid (not just "due for refresh")? */
+function cinc_access_token_still_valid(array $tokens, int $now): bool {
+  return !empty($tokens['access_token']) && $now < (int)($tokens['access_expires_at'] ?? $tokens['expires_at'] ?? 0);
+}
+
 /**
  * A usable access token for this site, refreshing under the lock when it's
- * near expiry (or always with $force — the cron's keep-alive). Returns null
- * with $failReason one of: not_connected | needs_reconnect | misconfigured |
- * refresh_rejected | refresh_failed.
+ * due. Returns null with $failReason one of: not_connected | needs_reconnect |
+ * misconfigured | lock_unavailable | refresh_rejected | refresh_failed.
  *
- * refresh_rejected (CINC answers 401 or invalid_grant: the refresh token
- * expired or was revoked) marks the site needs_reconnect so the popup asks a broker to
- * connect again. A transport error or 5xx is transient and doesn't.
+ *   $force         refresh even if the token isn't due (cron keep-alive),
+ *                  unless it was refreshed within $minAge seconds
+ *   $retryRejected try a site already marked needs_reconnect (the daily cron,
+ *                  so a site wrongly marked heals itself; success clears it)
+ *
+ * Only CINC saying the refresh token itself is dead (`invalid_grant`) marks
+ * the site needs_reconnect. `invalid_client` / `unauthorized_client` mean OUR
+ * credentials are wrong (config), which a broker reconnecting can't fix, so
+ * they never mark a site. Any failure is recorded on the site
+ * (last_refresh_error) and other requests back off CINC_REFRESH_BACKOFF
+ * seconds, using the old access token while it's still valid.
  */
-function cinc_get_access_token(string $siteKey, ?string &$failReason = null, bool $force = false): ?string {
+function cinc_get_access_token(string $siteKey, ?string &$failReason = null, bool $force = false, bool $retryRejected = false, int $minAge = 3600): ?string {
+  $failReason = null;
+  $now = time();
   $tokens = load_cinc_site_tokens($siteKey);
   if (!is_array($tokens) || empty($tokens['refresh_token'])) { $failReason = 'not_connected'; return null; }
-  if (!empty($tokens['needs_reconnect'])) { $failReason = 'needs_reconnect'; return null; }
-  if (!$force && !empty($tokens['access_token']) && time() < (int)($tokens['expires_at'] ?? 0)) {
+  if (!empty($tokens['needs_reconnect']) && !$retryRejected) { $failReason = 'needs_reconnect'; return null; }
+  if (!$force && empty($tokens['needs_reconnect']) && !empty($tokens['access_token']) && $now < (int)($tokens['expires_at'] ?? 0)) {
     return (string)$tokens['access_token'];
   }
+  if (!$force && cinc_in_refresh_backoff($tokens, $now)) {
+    if (cinc_access_token_still_valid($tokens, $now)) return (string)$tokens['access_token'];
+    $failReason = 'refresh_failed';
+    return null;
+  }
 
-  return cinc_with_site_lock($siteKey, function () use ($siteKey, $force, &$failReason) {
-    // Re-read under the lock: another request may have refreshed already
-    // (possibly rotating the refresh token we read above) or a broker may
-    // have disconnected.
-    $tokens = load_cinc_site_tokens($siteKey);
-    if (!is_array($tokens) || empty($tokens['refresh_token'])) { $failReason = 'not_connected'; return null; }
-    if (!empty($tokens['needs_reconnect'])) { $failReason = 'needs_reconnect'; return null; }
-    $fresh = !empty($tokens['access_token']) && time() < (int)($tokens['expires_at'] ?? 0);
-    if ($fresh && (!$force || time() - (int)($tokens['refreshed_at'] ?? 0) < 3600)) {
+  try {
+    return cinc_with_site_lock($siteKey, function () use ($siteKey, $force, $retryRejected, $minAge, &$failReason) {
+      return cinc_refresh_locked($siteKey, $force, $retryRejected, $minAge, $failReason);
+    });
+  } catch (RuntimeException $e) {
+    $failReason = 'lock_unavailable';
+    return null;
+  }
+}
+
+function cinc_in_refresh_backoff(array $tokens, int $now): bool {
+  $at = (int)($tokens['last_refresh_error']['at'] ?? 0);
+  return $at > 0 && $now - $at < CINC_REFRESH_BACKOFF;
+}
+
+/** The refresh itself. Caller holds the site lock. */
+function cinc_refresh_locked(string $siteKey, bool $force, bool $retryRejected, int $minAge, ?string &$failReason): ?string {
+  $now = time();
+  // Re-read under the lock: another request may have refreshed already
+  // (possibly rotating the refresh token) or a broker may have disconnected.
+  $tokens = load_cinc_site_tokens($siteKey);
+  if (!is_array($tokens) || empty($tokens['refresh_token'])) { $failReason = 'not_connected'; return null; }
+  $wasRejected = !empty($tokens['needs_reconnect']);
+  if ($wasRejected && !$retryRejected) { $failReason = 'needs_reconnect'; return null; }
+  if (!$wasRejected) {
+    $fresh = !empty($tokens['access_token']) && $now < (int)($tokens['expires_at'] ?? 0);
+    if ($fresh && (!$force || $now - (int)($tokens['refreshed_at'] ?? 0) < $minAge)) {
       return (string)$tokens['access_token'];
     }
-
-    $cfg = cfg();
-    $clientId = $cfg['CINC_CLIENT_ID'] ?? null;
-    $secret   = $cfg['CINC_CLIENT_SECRET'] ?? null;
-    $redirect = cinc_redirect_uri();
-    if (!$clientId || !$secret || !$redirect) { $failReason = 'misconfigured'; return null; }
-
-    list($info, $json) = http_post_form_info(CINC_AUTH_BASE . 'token', [
-      'client_id'     => $clientId,
-      'client_secret' => $secret,
-      'grant_type'    => 'refresh_token',
-      'refresh_token' => (string)$tokens['refresh_token'],
-      'redirect_uri'  => $redirect,
-      'scope'         => (string)($tokens['scope'] ?? CINC_SCOPES),
-    ]);
-    $code = (int)($info['http_code'] ?? 0);
-    $new  = ($code >= 200 && $code < 300) ? cinc_tokens_from_response($json, time()) : null;
-    if ($new === null) {
-      cinc_log_failure('cinc_token_refresh.error', $info, $json, [
-        'site_key'             => substr($siteKey, 0, 12),
-        // A transport failure after CINC rotated the token leaves us holding a
-        // spent refresh token; the next refresh is rejected and asks for a
-        // reconnect. Flag it so support can tell the two apart.
-        'possible_spent_token' => $code === 0,
-      ]);
-      // Only CINC saying the refresh token itself is no good (401, or the
-      // OAuth2 invalid_grant error) forces a reconnect. Any other 400 is more
-      // likely a bug on our side, which reconnecting wouldn't fix.
-      $rejected = $code === 401
-        || ($code === 400 && is_array($json) && ($json['error'] ?? '') === 'invalid_grant');
-      if ($rejected) {
-        $tokens['needs_reconnect'] = true;
-        save_cinc_site_tokens($siteKey, $tokens);
-        $failReason = 'refresh_rejected';
-      } else {
-        $failReason = 'refresh_failed';
-      }
+    if (!$force && cinc_in_refresh_backoff($tokens, $now)) {
+      if (cinc_access_token_still_valid($tokens, $now)) return (string)$tokens['access_token'];
+      $failReason = 'refresh_failed';
       return null;
     }
-    // Keep what the refresh response doesn't carry (site_host, connected_by,
-    // and the refresh token itself when CINC didn't rotate it).
-    save_cinc_site_tokens($siteKey, array_merge($tokens, $new));
-    _pb_write_api_log('cinc_token_refresh.ok', [
-      'site_key' => substr($siteKey, 0, 12),
-      'forced'   => $force,
-      'rotated'  => isset($new['refresh_token']),
+  }
+
+  list($clientId, $secret) = cinc_client_credentials();
+  $redirect = cinc_redirect_uri();
+  if (!$clientId || !$secret || !$redirect) {
+    _pb_write_api_log('cinc_token_refresh.misconfigured', ['site_key' => substr($siteKey, 0, 12)]);
+    $failReason = 'misconfigured';
+    return null;
+  }
+
+  list($info, $json) = cinc_token_post([
+    'client_id'     => $clientId,
+    'client_secret' => $secret,
+    'grant_type'    => 'refresh_token',
+    'refresh_token' => (string)$tokens['refresh_token'],
+    'redirect_uri'  => $redirect,
+    'scope'         => (string)($tokens['scope'] ?? CINC_SCOPES),
+  ]);
+  $code = (int)($info['http_code'] ?? 0);
+  $new  = ($code >= 200 && $code < 300) ? cinc_tokens_from_response($json, $now) : null;
+  $hash = substr($siteKey, 0, 12);
+
+  if ($new === null) {
+    $err = is_array($json) && is_string($json['error'] ?? null) ? $json['error'] : '';
+    if ($err === 'invalid_grant') {
+      $failReason = 'refresh_rejected';
+    } elseif ($err === 'invalid_client' || $err === 'unauthorized_client') {
+      $failReason = 'misconfigured';
+    } else {
+      $failReason = 'refresh_failed';
+    }
+    cinc_log_failure('cinc_token_refresh.error', $info, $json, [
+      'site_key'             => $hash,
+      'reason'               => $failReason,
+      'oauth_error'          => $err !== '' ? $err : null,
+      // A transport failure after CINC rotated the token leaves us holding a
+      // spent refresh token; the next refresh gets invalid_grant. Flag it so
+      // support can tell the two apart.
+      'possible_spent_token' => $code === 0,
     ]);
-    return $new['access_token'];
-  });
+    if ($failReason === 'refresh_rejected') $tokens['needs_reconnect'] = true;
+    $tokens['last_refresh_error'] = ['at' => $now, 'status' => $code, 'error' => $err !== '' ? $err : null];
+    $tokens['refresh_fail_count'] = (int)($tokens['refresh_fail_count'] ?? 0) + 1;
+    try {
+      save_cinc_site_tokens($siteKey, $tokens);
+    } catch (\Throwable $e) {
+      _pb_write_api_log('cinc_token_refresh.save_failed', ['site_key' => $hash, 'after' => 'error', 'exception' => get_class($e)]);
+    }
+    // Still within the access token's real lifetime: keep serving it.
+    if ($failReason === 'refresh_failed' && cinc_access_token_still_valid($tokens, $now)) {
+      $failReason = null;
+      return (string)$tokens['access_token'];
+    }
+    return null;
+  }
+
+  // Keep what the refresh response doesn't carry (site_host, connected_by,
+  // auth_style, and the refresh token itself when CINC didn't rotate it).
+  $merged = array_merge($tokens, $new);
+  unset($merged['last_refresh_error']);
+  $merged['refresh_fail_count'] = 0;
+  $merged['needs_reconnect'] = false;
+  try {
+    save_cinc_site_tokens($siteKey, $merged);
+  } catch (\Throwable $e) {
+    // CINC may already have rotated the refresh token we just failed to
+    // store: the next refresh will be rejected and the site will need a
+    // reconnect. Loud, so support can see why.
+    _pb_write_api_log('cinc_token_refresh.save_failed', [
+      'site_key'             => $hash,
+      'after'                => 'success',
+      'possible_spent_token' => isset($new['refresh_token']),
+      'exception'            => get_class($e),
+    ]);
+  }
+  _pb_write_api_log('cinc_token_refresh.ok', [
+    'site_key'   => $hash,
+    'forced'     => $force,
+    'rotated'    => isset($new['refresh_token']),
+    'healed'     => $wasRejected,
+    'expires_in' => $new['access_expires_at'] - $now,
+  ]);
+  return $new['access_token'];
 }

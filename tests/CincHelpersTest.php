@@ -21,12 +21,41 @@ final class CincHelpersTest extends TestCase
 {
     private array $siteKeys = [];
 
+    /** Calls the fake token endpoint received, for assertions. */
+    private array $posts = [];
+
+    protected function setUp(): void
+    {
+        $GLOBALS['cinc_test_credentials'] = ['test-client', 'test-secret'];
+        $this->posts = [];
+    }
+
     protected function tearDown(): void
     {
+        unset($GLOBALS['cinc_test_credentials'], $GLOBALS['cinc_token_post']);
         foreach ($this->siteKeys as $k) {
             clear_cinc_site_tokens($k);
             @unlink(cinc_site_token_path($k) . '.lock');
         }
+    }
+
+    /** Make CINC's token endpoint answer $status / $body for every call. */
+    private function tokenEndpoint(int $status, ?array $body): void
+    {
+        $GLOBALS['cinc_token_post'] = function (array $fields) use ($status, $body) {
+            $this->posts[] = $fields;
+            return [['http_code' => $status, 'raw_body' => json_encode($body)], $body];
+        };
+    }
+
+    /** A connected site whose access token is due for refresh. */
+    private function dueSite(string $host, array $extra = []): string
+    {
+        return $this->site($host, $extra + [
+            'access_token' => 'OLD', 'refresh_token' => 'R1', 'scope' => 'api:read',
+            'expires_at' => time() - 1, 'access_expires_at' => time() - 1, 'refreshed_at' => time() - 900,
+            'site_host' => $host, 'connected_by' => ['member_user_id' => '42'],
+        ]);
     }
 
     private function site(string $host, array $tokens): string
@@ -73,7 +102,7 @@ final class CincHelpersTest extends TestCase
             'access_token' => 'A', 'token_type' => 'bearer', 'expires_in' => 900,
             'refresh_token' => 'R', 'scope' => 'api:read api:update',
         ], $now);
-        $this->assertSame(['access_token' => 'A', 'expires_at' => $now + 840, 'refreshed_at' => $now,
+        $this->assertSame(['access_token' => 'A', 'expires_at' => $now + 840, 'access_expires_at' => $now + 900, 'refreshed_at' => $now,
             'refresh_token' => 'R', 'scope' => 'api:read api:update'], $t);
 
         // A refresh that doesn't rotate: no refresh_token key, so merging keeps the old one.
@@ -135,8 +164,108 @@ final class CincHelpersTest extends TestCase
         $k = $this->site('rejected.cinc-test.example', [
             'access_token' => 'OLD', 'refresh_token' => 'R', 'expires_at' => 0, 'needs_reconnect' => true,
         ]);
+        $this->tokenEndpoint(200, ['access_token' => 'NEW', 'expires_in' => 900]);
         $reason = null;
         $this->assertNull(cinc_get_access_token($k, $reason, true));
         $this->assertSame('needs_reconnect', $reason);
+        $this->assertSame([], $this->posts, 'a rejected site is never refreshed by a live request');
+    }
+
+    #[Test]
+    public function refresh_stores_a_rotated_refresh_token_and_keeps_the_site_fields(): void
+    {
+        $k = $this->dueSite('rotate.cinc-test.example');
+        $this->tokenEndpoint(200, ['access_token' => 'NEW', 'refresh_token' => 'R2', 'expires_in' => 900]);
+        $reason = null;
+        $this->assertSame('NEW', cinc_get_access_token($k, $reason));
+        $t = load_cinc_site_tokens($k);
+        $this->assertSame('R2', $t['refresh_token']);
+        $this->assertSame('rotate.cinc-test.example', $t['site_host']);
+        $this->assertSame('42', $t['connected_by']['member_user_id']);
+        $this->assertSame('refresh_token', $this->posts[0]['grant_type']);
+        $this->assertSame('R1', $this->posts[0]['refresh_token']);
+        $this->assertSame('api:read', $this->posts[0]['scope']);
+    }
+
+    #[Test]
+    public function refresh_without_rotation_keeps_the_stored_refresh_token(): void
+    {
+        $k = $this->dueSite('norotate.cinc-test.example');
+        $this->tokenEndpoint(200, ['access_token' => 'NEW', 'expires_in' => 900]);
+        $this->assertSame('NEW', cinc_get_access_token($k));
+        $this->assertSame('R1', load_cinc_site_tokens($k)['refresh_token']);
+    }
+
+    #[Test]
+    public function invalid_grant_marks_the_site_for_reconnect(): void
+    {
+        $k = $this->dueSite('grant.cinc-test.example');
+        $this->tokenEndpoint(400, ['error' => 'invalid_grant']);
+        $reason = null;
+        $this->assertNull(cinc_get_access_token($k, $reason));
+        $this->assertSame('refresh_rejected', $reason);
+        $this->assertTrue(load_cinc_site_tokens($k)['needs_reconnect']);
+    }
+
+    #[Test]
+    public function bad_client_credentials_never_mark_a_site(): void
+    {
+        // invalid_client is OUR config, not the site's token: one typo in
+        // config.php must not make every brokerage reconnect.
+        $k = $this->dueSite('client.cinc-test.example');
+        $this->tokenEndpoint(401, ['error' => 'invalid_client']);
+        $reason = null;
+        $this->assertNull(cinc_get_access_token($k, $reason));
+        $this->assertSame('misconfigured', $reason);
+        $this->assertEmpty(load_cinc_site_tokens($k)['needs_reconnect'] ?? false);
+    }
+
+    #[Test]
+    public function a_transient_failure_backs_off_instead_of_hammering_cinc(): void
+    {
+        $k = $this->dueSite('outage.cinc-test.example');
+        $this->tokenEndpoint(503, null);
+        $reason = null;
+        $this->assertNull(cinc_get_access_token($k, $reason));
+        $this->assertSame('refresh_failed', $reason);
+        $t = load_cinc_site_tokens($k);
+        $this->assertEmpty($t['needs_reconnect'] ?? false);
+        $this->assertSame(503, $t['last_refresh_error']['status']);
+
+        // The next request inside the backoff window doesn't call CINC again.
+        $reason = null;
+        $this->assertNull(cinc_get_access_token($k, $reason));
+        $this->assertSame('refresh_failed', $reason);
+        $this->assertCount(1, $this->posts);
+    }
+
+    #[Test]
+    public function a_failed_refresh_keeps_serving_a_still_valid_access_token(): void
+    {
+        // Due for refresh (expires_at passed) but not actually expired yet.
+        $k = $this->dueSite('stillvalid.cinc-test.example', ['access_expires_at' => time() + 50]);
+        $this->tokenEndpoint(503, null);
+        $reason = null;
+        $this->assertSame('OLD', cinc_get_access_token($k, $reason));
+        $this->assertNull($reason);
+    }
+
+    #[Test]
+    public function the_cron_retry_heals_a_site_marked_by_mistake(): void
+    {
+        $k = $this->dueSite('heal.cinc-test.example', ['needs_reconnect' => true]);
+        $this->tokenEndpoint(200, ['access_token' => 'NEW', 'expires_in' => 900]);
+        $reason = null;
+        $this->assertSame('NEW', cinc_get_access_token($k, $reason, true, true));
+        $this->assertFalse(load_cinc_site_tokens($k)['needs_reconnect']);
+    }
+
+    #[Test]
+    public function the_site_lock_is_reentrant(): void
+    {
+        $k = cinc_site_key('lock.cinc-test.example');
+        $this->siteKeys[] = $k;
+        $inner = cinc_with_site_lock($k, fn () => cinc_with_site_lock($k, fn () => 'inner ran'), 1);
+        $this->assertSame('inner ran', $inner);
     }
 }

@@ -289,7 +289,12 @@ function atomic_write_json(string $path, array $data): void
         throw new Exception('Unable to encode token JSON');
     }
 
-    file_put_contents($tmp, $json, LOCK_EX);
+    // A short or failed write (disk full, quota) must never be renamed over the
+    // good file: that would replace a token with an empty or truncated one.
+    if (file_put_contents($tmp, $json, LOCK_EX) !== strlen($json)) {
+        @unlink($tmp);
+        throw new Exception('Unable to write token temp file');
+    }
     @chmod($tmp, 0600);
 
     if (!rename($tmp, $path)) {

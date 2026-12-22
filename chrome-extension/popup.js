@@ -789,6 +789,15 @@ function isCincL3(ctx) {
 // host. Launching comes in a later PR; for now the card shows the connection
 // and what a launch would use.
 async function refreshCincDialUi() {
+  try {
+    await refreshCincDialUiInner();
+  } catch (e) {
+    const status = $("cinc-dial-status");
+    if (status) status.textContent = "Could not check CINC: " + (e?.message || String(e));
+  }
+}
+
+async function refreshCincDialUiInner() {
   const status = $("cinc-dial-status");
   const connectBtn = $("cinc-connect");
   const disconnectBtn = $("cinc-disconnect");
@@ -798,8 +807,10 @@ async function refreshCincDialUi() {
   status.textContent = "Checking CINC connection…";
 
   const state = await hsPost("crm/cinc/state.php", { host: ACTIVE_CTX?.host || "" });
-  if (!state || state.ok === false) {
-    status.textContent = getErrorMessage(state, "Could not check the CINC connection.");
+  // hsPost returns {} for a non-JSON reply (server error page): treat anything
+  // but an explicit ok as a failure, never as "PhoneBurner not connected".
+  if (!state || state.ok !== true) {
+    status.textContent = getErrorMessage(state, "Could not check the CINC connection. Try again in a moment.");
     return;
   }
   if (!state.pb_ready) {
@@ -819,11 +830,15 @@ async function refreshCincDialUi() {
   }
   setVisible(disconnectBtn, !!state.connected_by_you);
   const who = state.connected_by_you ? "Connected by you." : "Connected by your broker.";
+  if (state.refresh_failing) {
+    status.textContent = `${who} PhoneBurner is having trouble reaching CINC right now, so dialing may not work. Try again in a few minutes.`;
+    return;
+  }
 
   status.textContent = "Reading leads on this page…";
   const resp = await sendToBackground({ type: "CINC_GET_SELECTION" });
   if (!resp || !resp.ok) {
-    status.textContent = getErrorMessage(resp, "Could not read CINC leads.");
+    status.textContent = `${who} ${getErrorMessage(resp, "Could not read CINC leads.")}`;
     return;
   }
   const n = Array.isArray(resp.ids) ? resp.ids.length : 0;
