@@ -1,0 +1,169 @@
+<?php
+// server/public/api/crm/cinc/oauth_cinc_finish.php
+//
+// CINC OAuth callback page (GH #307). CINC redirects the broker here with
+// ?code=...&state=...
+// - state is a one-time code from oauth_cinc_start.php, redeemed for the
+//   client_id (and so the PhoneBurner user) that started the connect
+// - exchange code -> tokens at CINC's token endpoint
+// - GET site/me with the new token: its info.url names the CINC SITE. That,
+//   never anything the browser sent, decides which site's connection this is.
+// - save ONE connection for the site (utils.php save_cinc_site_tokens), under
+//   the site lock, replacing any older connection for the same site
+//
+// IMPORTANT:
+// - This is an HTML page (not a JSON endpoint).
+// - Do NOT log code or token payloads.
+
+define('PB_BOOTSTRAP_NO_JSON', true);
+require_once __DIR__ . '/../../core/bootstrap.php';
+require_once __DIR__ . '/../../../utils.php';
+require_once __DIR__ . '/cinc_helpers.php';
+
+$cfg = cfg();
+
+$code  = $_GET['code']  ?? '';
+$state = $_GET['state'] ?? '';
+
+header('Content-Type: text/html; charset=utf-8');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: no-referrer');
+
+function cinc_finish_page(string $title, string $message, int $status = 200): void {
+    http_response_code($status);
+    echo '<!doctype html><html><head><meta charset="utf-8"><title>'
+        . htmlspecialchars($title, ENT_QUOTES, 'UTF-8')
+        . '</title></head><body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;">'
+        . '<h3>' . htmlspecialchars($title, ENT_QUOTES, 'UTF-8') . '</h3>'
+        . '<p>' . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . '</p>'
+        . '<p><a href="javascript:window.close()">Close this tab</a></p>'
+        . '</body></html>';
+    exit;
+}
+
+if (!is_string($code) || !is_string($state) || $code === '' || $state === '') {
+    api_log('cinc_oauth_finish.reject.missing_params', [
+        'has_code'  => is_string($code) && $code !== '',
+        'has_state' => is_string($state) && $state !== '',
+        // CINC sends ?error=access_denied when the user declines.
+        'error'     => is_string($_GET['error'] ?? null) ? substr($_GET['error'], 0, 60) : null,
+    ]);
+    cinc_finish_page('CINC was not connected',
+        'CINC did not send back an approval. Close this tab and click "Connect CINC" in the PhoneBurner extension to try again.', 400);
+}
+
+// Redeem the one-time state BEFORE the code exchange so a forged or expired
+// state never reaches CINC.
+$client_id = oauth_state_consume($state, 'cinc');
+if ($client_id === null) {
+    api_log('cinc_oauth_finish.reject.bad_state', [
+        'state_len' => strlen($state),
+    ]);
+    cinc_finish_page('CINC connection link expired',
+        'This connect link has expired or was already used. Close this tab, then click "Connect CINC" in the PhoneBurner extension again.', 400);
+}
+$cidHash = substr(hash('sha256', (string)$client_id), 0, 12);
+
+$memberUserId = resolve_member_user_id_for_client($client_id);
+if (!$memberUserId) {
+    api_log('cinc_oauth_finish.reject.no_member', ['client_id_hash' => $cidHash]);
+    cinc_finish_page('Connect PhoneBurner first',
+        'Connect PhoneBurner in the extension first, then connect CINC.', 400);
+}
+
+$cincClientId = $cfg['CINC_CLIENT_ID'] ?? null;
+$cincSecret   = $cfg['CINC_CLIENT_SECRET'] ?? null;
+$redirect     = cinc_redirect_uri();
+if (!$cincClientId || !$cincSecret || !$redirect) {
+    api_log('cinc_oauth_finish.error.misconfigured', [
+        'client_id_hash'     => $cidHash,
+        'has_cinc_client_id' => (bool)$cincClientId,
+        'has_cinc_secret'    => (bool)$cincSecret,
+        'has_base_url'       => (bool)$redirect,
+    ]);
+    cinc_finish_page('CINC connection error', 'The server is missing its CINC configuration.', 500);
+}
+
+// 1. Exchange the code for tokens. http_post_form_info + describe_api_failure
+//    keep CINC's own error text (invalid_grant, invalid_client, ...).
+$t0 = microtime(true);
+list($info, $resp) = http_post_form_info(CINC_AUTH_BASE . 'token', [
+    'client_id'     => $cincClientId,
+    'client_secret' => $cincSecret,
+    'grant_type'    => 'authorization_code',
+    'code'          => $code,
+    'redirect_uri'  => $redirect,
+]);
+$status = (int)($info['http_code'] ?? 0);
+$now    = time();
+$tokens = ($status >= 200 && $status < 300) ? cinc_tokens_from_response($resp, $now) : null;
+
+if ($tokens === null || empty($tokens['refresh_token'])) {
+    cinc_log_failure('cinc_oauth_finish.error.token_exchange_failed', $info, $resp, [
+        'client_id_hash'    => $cidHash,
+        'ms'                => (int)round((microtime(true) - $t0) * 1000),
+        'had_access_token'  => $tokens !== null,
+    ]);
+    cinc_finish_page('CINC connection error',
+        'CINC did not accept the sign-in. Close this tab and try "Connect CINC" again. Only a broker or the site owner can connect CINC.', 502);
+}
+
+// 2. Which site is this? Ask CINC, using the new token.
+list($meCode, $meJson, , $meInfo) = cinc_http('GET', 'site/me', $tokens['access_token']);
+pb_dev_payload_capture('cinc_site_me', $meJson);
+$agent    = ($meCode === 200) ? cinc_me_agent($meJson) : null;
+$siteHost = cinc_site_host_from_agent($agent);
+
+if ($siteHost === null) {
+    cinc_log_failure('cinc_oauth_finish.error.site_me', $meInfo, $meJson, [
+        'client_id_hash' => $cidHash,
+        'me_status'      => $meCode,
+        'has_agent'      => $agent !== null,
+    ]);
+    cinc_finish_page('CINC connection error',
+        'Signed in to CINC, but could not tell which CINC site this is. Please try again; if it keeps happening, contact PhoneBurner support.', 502);
+}
+
+$siteKey = cinc_site_key($siteHost);
+$roles   = cinc_agent_roles($agent);
+
+// 3. Save the site's connection under its lock (a refresh can't interleave).
+$replaced = cinc_with_site_lock($siteKey, function () use ($siteKey, $siteHost, $tokens, $agent, $roles, $memberUserId, $cidHash, $now) {
+    $old = load_cinc_site_tokens($siteKey);
+    save_cinc_site_tokens($siteKey, $tokens + [
+        'scope'           => $tokens['scope'] ?? CINC_SCOPES,
+        'site_host'       => $siteHost,
+        'connected_by'    => [
+            'member_user_id' => (string)$memberUserId,
+            'client_id_hash' => $cidHash,
+            'agent_id'       => isset($agent['id']) ? (string)$agent['id'] : null,
+            'roles'          => $roles,
+        ],
+        'needs_reconnect' => false,
+        'created_at'      => $now,
+    ]);
+    return is_array($old) ? (string)($old['connected_by']['member_user_id'] ?? '') : null;
+});
+
+api_log('cinc_oauth_finish.ok', [
+    'client_id_hash'   => $cidHash,
+    'site_key'         => substr($siteKey, 0, 12),
+    'site_host'        => $siteHost, // a brokerage's public website domain, not personal data
+    'roles'            => $roles,
+    'scope'            => $tokens['scope'] ?? null,
+    'replaced'         => $replaced !== null,
+    'replaced_other'   => $replaced !== null && $replaced !== (string)$memberUserId,
+    'ms'               => (int)round((microtime(true) - $t0) * 1000),
+]);
+
+// Dev only: learn the agents-list shape now, for the agent matching in the
+// next PR. Never affects the connect.
+if (strpos(str_replace('\\', '/', __DIR__), 'pb-extension-dev/') !== false) {
+    list(, $agentsJson) = cinc_http('GET', 'site/agents', $tokens['access_token'], null, 10);
+    pb_dev_payload_capture('cinc_site_agents', $agentsJson);
+}
+
+cinc_finish_page('CINC is connected',
+    'CINC is connected for ' . $siteHost . '. Agents on this CINC site can now dial from it with PhoneBurner. You can close this tab and return to the extension.');

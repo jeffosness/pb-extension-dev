@@ -520,7 +520,7 @@ api_log('crm_usage_dashboard.view', [
         </div>
       </div>
       <div class="grid-4" style="margin-top: 12px;">
-        <?php foreach (['pb', 'hubspot', 'close', 'apollo', 'forth', 'agencyzoom', 'leapcrm'] as $prov): ?>
+        <?php foreach (['pb', 'hubspot', 'close', 'apollo', 'forth', 'agencyzoom', 'leapcrm', 'cinc'] as $prov): ?>
           <div class="stat">
             <div class="label"><?= strtoupper($prov) ?> events</div>
             <div class="value" id="token-security-by-<?= $prov ?>"><?= number_format($token_summary['by_prov'][$prov]) ?></div>

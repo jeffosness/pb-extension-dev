@@ -134,6 +134,15 @@ function token_read_whitelist(): array
             'leapcrm_options', 'pb_dialsession_from_stage',
             'call_done', 'leapcrm_call_logger',
         ],
+        // CINC (L3, GH #307). ONE connection per CINC site, made by a broker
+        // and shared by the site's agents (audited as cid "site_<key>").
+        // oauth_cinc_finish saves it; state/disconnect read it; the daily
+        // cinc_token_refresh cron keeps the 30-day refresh token alive.
+        // Launch and call logging (later PRs) will add their endpoints here.
+        'cinc' => [
+            'state', 'oauth_cinc_finish', 'oauth_disconnect',
+            'cinc_token_refresh',
+        ],
     ];
 }
 
@@ -192,7 +201,7 @@ function compute_token_summary(): array
         'writes'      => 0,
         'deletes'     => 0,
         'errors'      => 0,
-        'by_prov'     => ['pb' => 0, 'hubspot' => 0, 'close' => 0, 'apollo' => 0, 'forth' => 0, 'agencyzoom' => 0, 'leapcrm' => 0],
+        'by_prov'     => ['pb' => 0, 'hubspot' => 0, 'close' => 0, 'apollo' => 0, 'forth' => 0, 'agencyzoom' => 0, 'leapcrm' => 0, 'cinc' => 0],
         'anomalies'   => [],
         'log_missing' => false,
         'audit_path'  => $audit_path,
