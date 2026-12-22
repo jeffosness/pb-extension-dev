@@ -29,10 +29,15 @@ require_once __DIR__ . '/../../../utils.php';
 
 if (!defined('CINC_AUTH_BASE')) define('CINC_AUTH_BASE', 'https://authv2.cincapi.com/integrator/');
 if (!defined('CINC_API_BASE'))  define('CINC_API_BASE', 'https://public.cincapi.com/v2/');
-// Ask for everything up front: a token only has the scopes on its authorize
-// URL, and adding one later means every broker reconnects. api:event is for
-// webhooks (not used yet).
-if (!defined('CINC_SCOPES')) define('CINC_SCOPES', 'api:read api:create api:update api:event');
+// A token only has the scopes on its authorize URL, and adding one later means
+// every broker reconnects, so the goal is to ask for everything up front:
+// 'api:read api:create api:update api:event' (event is for webhooks, unused).
+// TEMPORARY (2026-12-22): our CINC app is registered for api:read only; any
+// other scope makes CINC's consent page answer 400 after Allow (tested on the
+// sandbox, one scope at a time). Asked CINC to enable create/update/event.
+// Read is enough to connect and launch; call notes and labels need the rest.
+// When CINC confirms, restore the full list and the broker reconnects once.
+if (!defined('CINC_SCOPES')) define('CINC_SCOPES', 'api:read');
 // The cron refreshes a site whose token hasn't been refreshed for this long,
 // well inside CINC's 30-day idle expiry.
 if (!defined('CINC_CRON_REFRESH_AFTER')) define('CINC_CRON_REFRESH_AFTER', 7 * 86400);
