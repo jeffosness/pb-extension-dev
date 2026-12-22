@@ -240,9 +240,13 @@ function cinc_discover_site_host(string $accessToken, ?array $meAgent, string $a
     list($code, $json) = cinc_http('GET', 'site/agents/' . $agentId, $accessToken, null, 15, $authStyle);
     pb_dev_payload_capture('cinc_site_agent', $json);
     $diag['agent_status'] = $code;
-    if ($code === 200) {
-      $agentRecord = cinc_me_agent($json);
+    $rec = $code === 200 ? cinc_me_agent($json) : null;
+    // Only the signer's own record: same id as site/me.
+    if ($rec !== null && (string)($rec['id'] ?? '') === $agentId) {
+      $agentRecord = $rec;
       $fromAgent = cinc_dashboard_link_host($agentRecord['info']['url'] ?? null);
+    } elseif ($rec !== null) {
+      $diag['agent_id_mismatch'] = true;
     }
   }
 
