@@ -50,19 +50,16 @@ try {
     api_error('Unable to start CINC connect. Please try again.', 'server_error', 500);
 }
 
-$params = [
-    'client_id'     => $cincClientId,
-    'response_type' => 'code',
-    'redirect_uri'  => $redirect,
-    'scope'         => CINC_SCOPES,
-    'state'         => $oauthState, // one-time code, NOT the client_id
-];
 $domain = cinc_normalize_host($data['host'] ?? null);
-if ($domain !== null) {
-    $params['domain'] = $domain;
-}
 
-$url = CINC_AUTH_BASE . 'authorize?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+// The extension opens OUR hand-off page, not CINC directly: CINC's consent
+// page rejects (400 after Allow) sign-ins in a tab the extension opened
+// itself, but accepts the same URL reached by the user's own click. See
+// oauth_cinc_go.php. It rebuilds the same authorize URL from these values.
+$goQuery = ['state' => $oauthState];
+if ($domain !== null) $goQuery['domain'] = $domain;
+$url = rtrim((string)(cfg()['BASE_URL'] ?? ''), '/') . '/api/crm/cinc/oauth_cinc_go.php?'
+    . http_build_query($goQuery, '', '&', PHP_QUERY_RFC3986);
 
 api_log('cinc_oauth_start.ok', [
     'client_id_hash' => substr(hash('sha256', (string)$client_id), 0, 12),

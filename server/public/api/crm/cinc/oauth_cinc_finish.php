@@ -143,11 +143,16 @@ if ($meCode === 401) {
     }
 }
 pb_dev_payload_capture('cinc_site_me', $meJson);
-$agent    = ($meCode === 200) ? cinc_me_agent($meJson) : null;
-$siteHost = cinc_site_host_from_agent($agent);
+$agent = ($meCode === 200) ? cinc_me_agent($meJson) : null;
+$siteHost = null;
+$siteSource = 'none';
+$siteDiag = [];
+if ($agent !== null) {
+    list($siteHost, $siteSource, $siteDiag) = cinc_discover_site_host($tokens['access_token'], $agent, $authStyle);
+}
 
 if ($siteHost === null) {
-    $extra = ['client_id_hash' => $cidHash, 'me_status' => $meCode, 'auth_style' => $authStyle, 'has_agent' => $agent !== null];
+    $extra = ['client_id_hash' => $cidHash, 'me_status' => $meCode, 'style' => $authStyle, 'has_agent' => $agent !== null] + $siteDiag;
     if ($meCode === 200) {
         // A 200 we couldn't read: log the SHAPE only (field names), never the
         // body, which is the broker's own profile.
@@ -236,7 +241,9 @@ api_log('cinc_oauth_finish.ok', [
     'email_match'    => hash_equals($pbEmail, $agentEmail) ? 'exact' : 'company_domain',
     'roles'          => $roles,
     'scope'          => $tokens['scope'] ?? null,
-    'auth_style'     => $authStyle,
+    // 'auth_style' would be redacted by the logger (key contains "auth").
+    'header_style'   => $authStyle,
+    'site_source'    => $siteSource,
     'expires_in'     => $tokens['access_expires_at'] - $now,
     'token_type'     => is_array($resp) && is_string($resp['token_type'] ?? null) ? substr($resp['token_type'], 0, 20) : null,
     'ms'             => (int)round((microtime(true) - $t0) * 1000),

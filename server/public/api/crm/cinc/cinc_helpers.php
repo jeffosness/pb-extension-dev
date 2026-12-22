@@ -185,12 +185,55 @@ function cinc_site_host_from_agent(?array $agent): ?string {
   return cinc_normalize_host($url);
 }
 
-/** The agent's login email (lowercased), or null. */
+/**
+ * The agent's login email (lowercased), or null. GET site/me returns only
+ * {agent: {username, id, roles}} (captured on the sandbox 2026-12-22), and the
+ * username IS the login email; the fuller agent record has info.contact.email.
+ */
 function cinc_agent_email(?array $agent): ?string {
-  $e = $agent['info']['contact']['email'] ?? null;
-  if (!is_string($e)) return null;
-  $e = strtolower(trim($e));
-  return filter_var($e, FILTER_VALIDATE_EMAIL) ? $e : null;
+  foreach ([$agent['username'] ?? null, $agent['info']['contact']['email'] ?? null] as $e) {
+    if (!is_string($e)) continue;
+    $e = strtolower(trim($e));
+    if (filter_var($e, FILTER_VALIDATE_EMAIL)) return $e;
+  }
+  return null;
+}
+
+/**
+ * Which CINC site does this token belong to? GET site/me has no URL (sandbox
+ * capture, 2026-12-22), so look where CINC does put one: the agent's full
+ * record (info.url = "<site>/dashboard/spa#settings/...") and, failing that,
+ * any lead (info.url = "<site>/dashboard/spa#leads/details/..."). Both come
+ * from CINC for this token, never from the browser. On dev, each response's
+ * shape is captured. Returns [$host|null, $source, $diag].
+ */
+function cinc_discover_site_host(string $accessToken, ?array $meAgent, string $authStyle): array {
+  $diag = [];
+  $host = cinc_site_host_from_agent($meAgent);
+  if ($host !== null) return [$host, 'site_me', $diag];
+
+  $agentId = is_string($meAgent['id'] ?? null) && preg_match('/^[A-Za-z0-9]{6,64}$/', $meAgent['id']) ? $meAgent['id'] : null;
+  if ($agentId !== null) {
+    list($code, $json) = cinc_http('GET', 'site/agents/' . $agentId, $accessToken, null, 15, $authStyle);
+    pb_dev_payload_capture('cinc_site_agent', $json);
+    $diag['agent_status'] = $code;
+    if ($code === 200) {
+      $host = cinc_site_host_from_agent(cinc_me_agent($json));
+      if ($host !== null) return [$host, 'agent', $diag];
+    }
+  }
+
+  list($code, $json) = cinc_http('GET', 'site/leads?limit=1', $accessToken, null, 15, $authStyle);
+  pb_dev_payload_capture('cinc_site_leads', $json);
+  $diag['leads_status'] = $code;
+  if ($code === 200 && is_array($json)) {
+    $leads = $json['leads'] ?? (array_is_list($json) ? $json : []);
+    $first = is_array($leads[0] ?? null) ? $leads[0] : null;
+    $host = cinc_normalize_host($first['info']['url'] ?? null);
+    if ($host !== null) return [$host, 'lead', $diag];
+    $diag['leads_count'] = is_array($leads) ? count($leads) : null;
+  }
+  return [null, 'none', $diag];
 }
 
 /**

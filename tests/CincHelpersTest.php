@@ -131,6 +131,19 @@ final class CincHelpersTest extends TestCase
     }
 
     #[Test]
+    public function the_login_email_comes_from_username_as_site_me_returns_it(): void
+    {
+        // GET site/me as captured on the sandbox (2026-12-22): no info block.
+        $me = ['agent' => ['username' => 'Broker@Brokerage.example', 'id' => 'MM8047C09C4A644AC4A065877A52E1FB85', 'roles' => ['broker', 'agent']]];
+        $agent = cinc_me_agent($me);
+        $this->assertSame('broker@brokerage.example', cinc_agent_email($agent));
+        $this->assertNull(cinc_site_host_from_agent($agent), 'site/me carries no URL; the host comes from the agent record or a lead');
+        // The fuller agent record: username may not be an email, contact email is.
+        $this->assertSame('b@brokerage.example', cinc_agent_email(['username' => 'bob', 'info' => ['contact' => ['email' => 'b@brokerage.example']]]));
+        $this->assertNull(cinc_agent_email(['username' => 'bob']));
+    }
+
+    #[Test]
     public function stores_one_connection_per_site(): void
     {
         $k = $this->site('one.cinc-test.example', ['refresh_token' => 'R1', 'site_host' => 'one.cinc-test.example']);
