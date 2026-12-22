@@ -6,8 +6,10 @@
 // - state is a one-time code from oauth_cinc_start.php, redeemed for the
 //   client_id (and so the PhoneBurner user) that started the connect
 // - exchange code -> tokens at CINC's token endpoint
-// - GET site/me with the new token: its info.url names the CINC SITE. That,
-//   never anything the browser sent, decides which site's connection this is.
+// - ask CINC which SITE this token is for: site/me (who signed in), then the
+//   site's host from CINC's own dashboard links on the agent record or a lead
+//   (cinc_discover_site_host). That, never anything the browser sent, decides
+//   which site's connection this is.
 // - the CINC login must belong to the same owner as the PhoneBurner user who
 //   started: the same email, or both on the brokerage's own domain, i.e. the
 //   CINC site's domain (cinc_emails_same_owner). Otherwise anyone could
@@ -143,11 +145,17 @@ if ($meCode === 401) {
     }
 }
 pb_dev_payload_capture('cinc_site_me', $meJson);
-$agent    = ($meCode === 200) ? cinc_me_agent($meJson) : null;
-$siteHost = cinc_site_host_from_agent($agent);
+$agent = ($meCode === 200) ? cinc_me_agent($meJson) : null;
+$siteHost = null;
+$siteSource = 'none';
+$siteDiag = [];
+$agentRecord = null;
+if ($agent !== null) {
+    list($siteHost, $siteSource, $siteDiag, $agentRecord) = cinc_discover_site_host($tokens['access_token'], $agent, $authStyle);
+}
 
 if ($siteHost === null) {
-    $extra = ['client_id_hash' => $cidHash, 'me_status' => $meCode, 'auth_style' => $authStyle, 'has_agent' => $agent !== null];
+    $extra = ['client_id_hash' => $cidHash, 'me_status' => $meCode, 'style' => $authStyle, 'has_agent' => $agent !== null] + $siteDiag;
     if ($meCode === 200) {
         // A 200 we couldn't read: log the SHAPE only (field names), never the
         // body, which is the broker's own profile.
@@ -165,7 +173,7 @@ if ($siteHost === null) {
 
 $siteKey    = cinc_site_key($siteHost);
 $roles      = cinc_agent_roles($agent);
-$agentEmail = cinc_agent_email($agent);
+$agentEmail = cinc_agent_email($agent) ?? cinc_agent_email($agentRecord);
 
 // 3. The CINC login must belong to the PhoneBurner user who started this
 //    connect: same email, or both on the brokerage's own (site) domain
@@ -236,7 +244,9 @@ api_log('cinc_oauth_finish.ok', [
     'email_match'    => hash_equals($pbEmail, $agentEmail) ? 'exact' : 'company_domain',
     'roles'          => $roles,
     'scope'          => $tokens['scope'] ?? null,
-    'auth_style'     => $authStyle,
+    // 'auth_style' would be redacted by the logger (key contains "auth").
+    'header_style'   => $authStyle,
+    'site_source'    => $siteSource,
     'expires_in'     => $tokens['access_expires_at'] - $now,
     'token_type'     => is_array($resp) && is_string($resp['token_type'] ?? null) ? substr($resp['token_type'], 0, 20) : null,
     'ms'             => (int)round((microtime(true) - $t0) * 1000),

@@ -32,7 +32,7 @@ final class CincHelpersTest extends TestCase
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['cinc_test_credentials'], $GLOBALS['cinc_token_post']);
+        unset($GLOBALS['cinc_test_credentials'], $GLOBALS['cinc_token_post'], $GLOBALS['cinc_http']);
         foreach ($this->siteKeys as $k) {
             clear_cinc_site_tokens($k);
             @unlink(cinc_site_token_path($k) . '.lock');
@@ -128,6 +128,98 @@ final class CincHelpersTest extends TestCase
         $this->assertSame(['owner'], cinc_agent_roles(['roles' => ['owner' => true, 'agent' => false]]));
         $this->assertSame(['broker'], cinc_agent_roles(['roles' => 'Broker']));
         $this->assertSame([], cinc_agent_roles(null));
+    }
+
+    /** Make CINC's API answer by path: ['site/agents/MM1' => [200, [...]], ...]. */
+    private function cincApi(array $byPath): void
+    {
+        $GLOBALS['cinc_http'] = function (string $method, string $path) use ($byPath) {
+            [$code, $json] = $byPath[$path] ?? [404, null];
+            return [$code, $json, json_encode($json), ['http_code' => $code]];
+        };
+    }
+
+    private const ME = ['username' => 'b@brokerage.example', 'id' => 'MM1234567', 'roles' => ['broker']];
+
+    private function agentRec(?string $url): array
+    {
+        return ['agent' => ['id' => 'MM1234567', 'info' => ['url' => $url, 'contact' => ['email' => 'b@brokerage.example']]]];
+    }
+
+    private function leadsPage(?string $url): array
+    {
+        return ['paging' => ['count' => 1], 'leads' => [['id' => 'MMLEAD1', 'info' => ['url' => $url]]]];
+    }
+
+    #[Test]
+    public function only_cinc_dashboard_links_count_as_the_site_address(): void
+    {
+        $this->assertSame('brokerage.example', cinc_dashboard_link_host('www.brokerage.example/dashboard/spa#settings/profile/profile/MM1'));
+        $this->assertSame('brokerage.example', cinc_dashboard_link_host('https://brokerage.example/dashboard/spa#leads/details/MM2'));
+        // A lead's own website, a profile link, a bare host: never the site.
+        $this->assertNull(cinc_dashboard_link_host('https://victim.example/'));
+        $this->assertNull(cinc_dashboard_link_host('victim.example'));
+        $this->assertNull(cinc_dashboard_link_host('victim.example/listings/dashboard/x'));
+        $this->assertNull(cinc_dashboard_link_host(null));
+    }
+
+    #[Test]
+    public function discovers_the_site_from_the_agent_record_and_a_lead(): void
+    {
+        // Agent record and lead agree.
+        $this->cincApi([
+            'site/agents/MM1234567' => [200, $this->agentRec('www.brokerage.example/dashboard/spa#settings/profile/profile/MM1234567')],
+            'site/leads?limit=1'    => [200, $this->leadsPage('brokerage.example/dashboard/spa#leads/details/MMLEAD1')],
+        ]);
+        [$host, $source, , $rec] = cinc_discover_site_host('T', self::ME, 'bare');
+        $this->assertSame(['brokerage.example', 'agent'], [$host, $source]);
+        $this->assertSame('b@brokerage.example', cinc_agent_email($rec));
+
+        // Agent record missing: the lead answers.
+        $this->cincApi(['site/leads?limit=1' => [200, $this->leadsPage('brokerage.example/dashboard/spa#leads/details/MMLEAD1')]]);
+        [$host, $source] = cinc_discover_site_host('T', self::ME, 'bare');
+        $this->assertSame(['brokerage.example', 'lead'], [$host, $source]);
+    }
+
+    #[Test]
+    public function discovery_fails_closed_on_disagreement_or_nothing_usable(): void
+    {
+        // The two CINC sources name different sites: refuse rather than guess.
+        $this->cincApi([
+            'site/agents/MM1234567' => [200, $this->agentRec('brokerage.example/dashboard/spa#settings/x')],
+            'site/leads?limit=1'    => [200, $this->leadsPage('other.example/dashboard/spa#leads/details/MMLEAD1')],
+        ]);
+        [$host, $source, $diag] = cinc_discover_site_host('T', self::ME, 'bare');
+        $this->assertSame([null, 'conflict'], [$host, $source]);
+        $this->assertTrue($diag['disagree']);
+
+        // Non-dashboard URLs only, and no leads: no site.
+        $this->cincApi([
+            'site/agents/MM1234567' => [200, $this->agentRec('https://my-personal-site.example/')],
+            'site/leads?limit=1'    => [200, ['paging' => ['count' => 0], 'leads' => []]],
+        ]);
+        [$host, $source, $diag] = cinc_discover_site_host('T', self::ME, 'bare');
+        $this->assertSame([null, 'none'], [$host, $source]);
+        $this->assertSame(0, $diag['leads_count']);
+
+        // A non-string id never reaches the agents endpoint.
+        $this->cincApi([]);
+        [, , $diag] = cinc_discover_site_host('T', ['id' => 12345], 'bare');
+        $this->assertFalse($diag['agent_id_ok']);
+        $this->assertArrayNotHasKey('agent_status', $diag);
+    }
+
+    #[Test]
+    public function the_login_email_comes_from_username_as_site_me_returns_it(): void
+    {
+        // GET site/me as captured on the sandbox (2026-12-22): no info block.
+        $me = ['agent' => ['username' => 'Broker@Brokerage.example', 'id' => 'MM8047C09C4A644AC4A065877A52E1FB85', 'roles' => ['broker', 'agent']]];
+        $agent = cinc_me_agent($me);
+        $this->assertSame('broker@brokerage.example', cinc_agent_email($agent));
+        $this->assertNull(cinc_site_host_from_agent($agent), 'site/me carries no URL; the host comes from the agent record or a lead');
+        // The fuller agent record: username may not be an email, contact email is.
+        $this->assertSame('b@brokerage.example', cinc_agent_email(['username' => 'bob', 'info' => ['contact' => ['email' => 'b@brokerage.example']]]));
+        $this->assertNull(cinc_agent_email(['username' => 'bob']));
     }
 
     #[Test]
