@@ -217,13 +217,49 @@ sudo chattr +i /opt/pb-extension-dev/server/public/config.php
 sudo chattr +i /opt/pb-extension/server/public/config.php
 ```
 
-To edit later:
+### Changing config.php on the running server (the runbook)
+
+Use this every time a value is added or changed (new OAuth app credentials, a webhook URL, DEBUG_MODE). Same steps every time; only `CFG` changes. A syntax error in `config.php` takes that whole environment down, so never skip step 4.
+
 ```bash
-sudo chattr -i <path>   # unlock
-sudo nano <path>        # edit
-sudo chattr +i <path>   # relock
-lsattr <path>           # verify (look for 'i' flag)
+# 1. Connect from your own machine (Windows terminal or WSL). The keep-alive
+#    stops the session dropping mid-edit (it did, 2026-12-22).
+ssh -o ServerAliveInterval=30 jeff@74.208.44.87
+
+# 2. Pick the environment (everything below uses $CFG)
+CFG=/opt/pb-extension-dev/server/public/config.php   # dev
+# CFG=/opt/pb-extension/server/public/config.php     # prod
+
+# 3. Back up, unlock, edit
+sudo cp "$CFG" ~/config.php.bak && sudo chmod 600 ~/config.php.bak
+sudo chattr -i "$CFG"
+sudo nano "$CFG"
 ```
+
+In nano: click into the terminal once, then use the keyboard only (it ignores the mouse). **Ctrl+End** jumps to the bottom; add new keys on a new line just above the final `];`. **Ctrl+K** cuts the current line, **Ctrl+V** pastes from the clipboard. Prepare the real lines in a text editor first and paste them, rather than editing placeholders in nano. Save with **Ctrl+O, Enter**, exit with **Ctrl+X**.
+
+```bash
+# 4. Check before relocking: must say "No syntax errors detected"
+sudo php -l "$CFG"
+
+# 5. Confirm the new key loads: prints the value in [brackets] (stray spaces
+#    show) or, for a secret, only its length. Swap in your key names.
+sudo php -r '$c = require "'"$CFG"'"; echo "id: [", $c["SOME_CLIENT_ID"] ?? "MISSING", "]\nsecret length: ", strlen($c["SOME_CLIENT_SECRET"] ?? ""), "\n";'
+
+# 6. Relock and verify (look for the 'i' flag)
+sudo chattr +i "$CFG"
+lsattr "$CFG"
+
+# 7. Site still up ("config.php loads": ok)
+curl -s https://extension-dev.phoneburner.biz/health.php   # or https://extension.phoneburner.biz/health.php
+
+# 8. Delete the backup (it holds every secret in the file)
+sudo rm ~/config.php.bak
+```
+
+If step 4 shows an error: don't relock. Reopen and fix it, or restore with `sudo cp ~/config.php.bak "$CFG"`, then continue from step 4.
+
+Never paste a secret into a chat, ticket or PR, and never screenshot `config.php` outside a private conversation: it shows every secret on screen. Add the key name (with a placeholder value) to `config.sample.php` in the PR that first reads it.
 
 ---
 
