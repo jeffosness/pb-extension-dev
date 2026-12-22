@@ -81,4 +81,52 @@ const CRM_REGISTRY = [
     // hash but are the same record, so follow-me must not yank the rep back.
     hashRecordPattern: "/job/([0-9]+)",
   },
+  {
+    // CINC (real estate). L3, OAuth by a broker, shared by the site's agents
+    // (GH #307). Each brokerage runs CINC on its OWN domain, so hostMatch only
+    // covers the sandbox; customer domains are recognized from the page itself
+    // (background.js cincPageProbe) and remembered in CRM_LEARNED_HOSTS.
+    // devOnly until the customer pilot passes.
+    id: "cinc",
+    displayName: "CINC",
+    level: 3,
+    hostMatch: "cincsandbox.com",
+    learnsHosts: true,
+    devOnly: true,
+    // Hash-routed app: a lead lives at /dashboard/spa#leads/details/{leadId}/.
+    hashRouting: true,
+    hashRecordPattern: "leads/details/([A-Za-z0-9]+)",
+  },
 ];
+
+// Hosts recognized at runtime for CRMs that customers run on their own domain
+// (learnsHosts: true), as { crmId: ["host", ...] }. Saved in
+// chrome.storage.local under CRM_LEARNED_HOSTS_KEY; background.js and
+// content.js each load it (crmLoadLearnedHosts) and re-detect when it changes.
+const CRM_LEARNED_HOSTS_KEY = "pb_crm_learned_hosts";
+const CRM_LEARNED_HOSTS = {};
+
+function crmSetLearnedHosts(value) {
+  for (const k of Object.keys(CRM_LEARNED_HOSTS)) delete CRM_LEARNED_HOSTS[k];
+  if (!value || typeof value !== "object") return;
+  for (const k of Object.keys(value)) {
+    if (Array.isArray(value[k])) CRM_LEARNED_HOSTS[k] = value[k].map((h) => String(h).toLowerCase());
+  }
+}
+
+function crmLoadLearnedHosts() {
+  return chrome.storage.local
+    .get([CRM_LEARNED_HOSTS_KEY])
+    .then((res) => crmSetLearnedHosts(res && res[CRM_LEARNED_HOSTS_KEY]))
+    .catch(() => {});
+}
+
+// Does this registry entry claim this host (by hostMatch, or a learned host)?
+function crmHostMatches(crm, host) {
+  const h = String(host || "").toLowerCase();
+  if (!h) return false;
+  const matches = Array.isArray(crm.hostMatch) ? crm.hostMatch : [crm.hostMatch];
+  if (matches.some((m) => m && h.includes(m))) return true;
+  const learned = crm.learnsHosts ? CRM_LEARNED_HOSTS[crm.id] : null;
+  return Array.isArray(learned) && learned.indexOf(h) !== -1;
+}

@@ -33,7 +33,9 @@ const DEFAULT_ENV = "prod";
 let BASE_URL = BASE_URLS[DEFAULT_ENV];
 let CURRENT_ENV = DEFAULT_ENV; // resolved env (dev|prod), used by feature gates
 
-chrome.storage.local.get(["pb_env_override"]).then((res) => {
+// Kept as a promise so handlers that check env gates right after a service-
+// worker restart (GET_CONTEXT) can wait for the real env first.
+const envReady = chrome.storage.local.get(["pb_env_override"]).then((res) => {
   const env = res?.pb_env_override;
   if (env === "prod" || env === "dev") {
     BASE_URL = BASE_URLS[env];
@@ -78,6 +80,70 @@ function forthEnabled() {
 // live pilot (it was `CURRENT_ENV === "dev"`). Kept as a named gate, together
 // with leapcrmEnabled() in popup.js, so it can be switched off without a revert.
 function leapcrmEnabled() {
+  return true;
+}
+
+// CINC (L3, GH #307) feature gate. Dev-only while it's built and piloted.
+// TO LAUNCH: return true here, drop devOnly from the crm_config.js entry, and
+// make sure the prod backend has the CINC server code first.
+function cincEnabled() {
+  return CURRENT_ENV === "dev";
+}
+
+// Hosts learned for CRMs that customers run on their own domain (CINC). Loaded
+// once per service-worker start; GET_CONTEXT awaits it so detection is right
+// on the first popup open after a restart.
+const crmLearnedHostsReady = crmLoadLearnedHosts();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes[CRM_LEARNED_HOSTS_KEY]) return;
+  crmSetLearnedHosts(changes[CRM_LEARNED_HOSTS_KEY].newValue);
+});
+
+// Runs IN the page (chrome.scripting.executeScript func), so it must be
+// self-contained. Recognizes CINC on any domain from its app shell: the
+// /dashboard/spa path plus at least one CINC-specific element. Only reads the
+// DOM; it never returns page content.
+function cincPageProbe() {
+  try {
+    if (location.pathname.indexOf("/dashboard/spa") !== 0) return false;
+    return !!(
+      document.querySelector('[data-testid="cinc-filter-dropdown"]') ||
+      document.getElementById("cinc-refresh-leads-icon") ||
+      document.querySelector("#leads-table-wrapper.spa-leads") ||
+      document.querySelector('a.leaddetails-link[href*="#leads/details/"]')
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
+// On a page we didn't recognize, check whether it's CINC on the customer's own
+// domain. Runs only when the popup asks for context: opening the popup grants
+// activeTab, so no host permission is needed. If it is CINC, remember the host
+// so later detection (here and in content.js) matches it directly.
+async function maybeLearnCincHost(tabId, tabUrl, urlContext) {
+  if (!cincEnabled() || urlContext.crmId !== "generic" || !urlContext.host) return false;
+  if (!/^https:/i.test(tabUrl || "")) return false;
+  let isCinc = false;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: false },
+      func: cincPageProbe,
+    });
+    isCinc = !!(results && results[0] && results[0].result === true);
+  } catch (e) {
+    return false; // no access to this tab (chrome://, store pages, etc.)
+  }
+  if (!isCinc) return false;
+
+  const host = urlContext.host.toLowerCase();
+  const current = (CRM_LEARNED_HOSTS.cinc || []).slice();
+  if (current.indexOf(host) === -1) current.push(host);
+  const next = Object.assign({}, CRM_LEARNED_HOSTS, { cinc: current });
+  crmSetLearnedHosts(next);
+  try {
+    await chrome.storage.local.set({ [CRM_LEARNED_HOSTS_KEY]: next });
+  } catch (e) {}
   return true;
 }
 
@@ -419,8 +485,18 @@ function detectCrmFromUrl(tabUrl) {
   for (const crm of CRM_REGISTRY) {
     // devOnly providers are invisible outside dev — resolve as generic instead.
     if (crm.devOnly && CURRENT_ENV !== "dev") continue;
-    const matches = Array.isArray(crm.hostMatch) ? crm.hostMatch : [crm.hostMatch];
-    if (matches.some((m) => m && host.includes(m))) {
+    if (crmHostMatches(crm, host)) {
+      // CINC (GH #307): a lead page is /dashboard/spa#leads/details/{leadId}/.
+      if (crm.id === "cinc") {
+        let hash = "";
+        try { hash = new URL(tabUrl).hash || ""; } catch (e) {}
+        const leadMatch = hash.match(/leads\/details\/([A-Za-z0-9]{6,64})/);
+        return {
+          host, path, crmId: "cinc", crmName: crm.displayName, level: crm.level, objectType: "lead",
+          pageType: leadMatch ? "record" : "list",
+          recordId: leadMatch ? leadMatch[1] : null,
+        };
+      }
       return { host, path, crmId: crm.id, crmName: crm.displayName, level: crm.level || 1 };
     }
   }
@@ -659,7 +735,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           active: true,
           currentWindow: true,
         });
-        const urlContext = detectCrmFromUrl(tab?.url || "");
+        await Promise.all([envReady, crmLearnedHostsReady]).catch(() => {});
+        let urlContext = detectCrmFromUrl(tab?.url || "");
+
+        // Unrecognized site: it may be CINC on the customer's own domain. If the
+        // page proves it, the host is remembered; drop the tab's cached generic
+        // context so this answer (and content.js's re-detect) wins.
+        if (tab && tab.id != null && (await maybeLearnCincHost(tab.id, tab.url, urlContext))) {
+          delete tabContexts[tab.id];
+          if (tabId !== tab.id) delete tabContexts[tabId];
+          urlContext = detectCrmFromUrl(tab.url || "");
+        }
 
         // If we have cached context from content script, merge with URL detection
         if (
@@ -685,6 +771,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     })();
 
+    return true;
+  }
+
+  // CINC (GH #307): which leads would a launch use? Reads the active tab's
+  // checked lead ids (content.js CINC_GET_SELECTED_IDS). The popup shows the
+  // count now; the launch (next PR) sends these ids to the server.
+  if (msg.type === "CINC_GET_SELECTION") {
+    (async () => {
+      try {
+        if (!cincEnabled()) return sendResponse({ ok: false, error: "CINC is not available yet." });
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab || tab.id == null || detectCrmFromUrl(tab.url || "").crmId !== "cinc") {
+          return sendResponse({ ok: false, error: "Open your CINC leads page." });
+        }
+        await ensureContentScript(tab.id);
+        chrome.tabs.sendMessage(tab.id, { type: "CINC_GET_SELECTED_IDS" }, { frameId: 0 }, (res) => {
+          if (chrome.runtime.lastError) {
+            return sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+          }
+          if (!res || res.error) {
+            return sendResponse({ ok: false, error: (res && res.error) || "Could not read CINC leads." });
+          }
+          sendResponse({ ok: true, ...res });
+        });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || String(e) });
+      }
+    })();
     return true;
   }
 

@@ -56,7 +56,8 @@ jobs:
           # (Forth was here while dev-gated; removed at its v0.8.7 launch — it
           #  now appears on both customer surfaces. See GH #207.)
           # (leapcrm was here during its one-customer pilot; removed at launch, GH #292.)
-          SKIP_IDS=()
+          # cinc: dev-gated while it's built and piloted (GH #307). Remove at launch.
+          SKIP_IDS=(cinc)
 
           # Extract (id, displayName) pairs from crm_config.js.
           # crm_config.js format is a JS array of objects with `id: "..."` and

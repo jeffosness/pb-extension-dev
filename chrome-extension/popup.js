@@ -778,6 +778,35 @@ function isForthL3(ctx) {
   return !!(ctx && ctx.crmId === "forth" && ctx.level === 3);
 }
 
+// CINC (GH #307). Only dev ever resolves a page to "cinc" (background.js
+// cincEnabled() + the devOnly registry entry), so no separate gate here.
+function isCincL3(ctx) {
+  return !!(ctx && ctx.crmId === "cinc" && ctx.level === 3);
+}
+
+// Show how many CINC leads a launch would use. Connecting and launching come
+// in the next PRs; for now this proves detection + lead-id collection.
+async function refreshCincDialUi() {
+  const status = $("cinc-dial-status");
+  if (!status) return;
+  status.textContent = "Reading leads on this page…";
+  const resp = await sendToBackground({ type: "CINC_GET_SELECTION" });
+  if (!resp || !resp.ok) {
+    status.textContent = getErrorMessage(resp, "Could not read CINC leads.");
+    return;
+  }
+  const n = Array.isArray(resp.ids) ? resp.ids.length : 0;
+  let text;
+  if (resp.source === "record") text = "This lead is ready to dial.";
+  else if (n === 0) text = "No leads found on this page. Open your Leads list.";
+  else if (resp.source === "selected") text = `${n} selected lead${n === 1 ? "" : "s"} ready to dial.`;
+  else text = `${n} lead${n === 1 ? "" : "s"} on this page ready to dial (none checked, so all of them).`;
+  if (resp.select_all_matching) {
+    text += ` CINC shows ${resp.checked_total} selected, but only leads on this page can be dialed. Raise the page size to 100 to include more.`;
+  }
+  status.textContent = text + " Connecting CINC is coming soon.";
+}
+
 function applyContextVisibility(ctx, pbConnected) {
   const currentPageCard = $("card-current-page");
   const hsDialCard = $("hubspot-dial-card");
@@ -788,11 +817,16 @@ function applyContextVisibility(ctx, pbConnected) {
   const isClose = isCloseL3(ctx);
   const isApollo = isApolloL3(ctx);
   const isForth = isForthL3(ctx);
+  const isCinc = isCincL3(ctx);
   const pageType = ctx?.pageType || "other";
   const bothAuth = pbConnected && HS_STATE.connected;
 
   // Scan & Launch: any non-L3 page (generic scanner may work on obscure CRMs)
-  setVisible(currentPageCard, !isHS && !isClose && !isApollo && !isForth);
+  setVisible(currentPageCard, !isHS && !isClose && !isApollo && !isForth && !isCinc);
+
+  // CINC (GH #307): dial card on CINC pages.
+  setVisible($("cinc-dial-card"), isCinc);
+  if (isCinc) refreshCincDialUi();
 
   // Inline Connect prompts — shown on the Dial tab when the user is on a
   // matching L3 CRM page AND that CRM isn't connected yet. Gives them a
