@@ -1,0 +1,33 @@
+{
+  "paging": { "next": "9X9XX99", "limit": 9, "count": 9, "offset": 9 },
+  "leads": [
+    {
+      "id": "XX9X9XXXX9X9XX99X9999X9999XXX99X99",
+      "username": "xxx@xxxxxxxxxxx.xxxxxxxxxxx.xxx",
+      "registered_date": "9999-99-99X99:99:99.999X",
+      "verification": { "status": "xxxxxxxxxx" },
+      "info": {
+        "is_partial": false,
+        "is_buyer": true,
+        "is_seller": false,
+        "source": "Xxxxx Xxxxxxxx",
+        "status": "xxxxxxxx",
+        "contact": {
+          "first_name": "Xxxx_xxx",
+          "last_name": "Xxxxxxxx",
+          "phone_numbers": { "cell_phone": "9999999999" },
+          "email": "xxx@xxxxxxxxxxx.xxxxxxxxxxx.xxx",
+          "is_validated_email": false,
+          "is_validated_cell_phone": false
+        },
+        "url": "xxxxx://XxxxxXxxxxx.xxxxxxxxxxx.xxx/xxxxxxxxx/xxx#xxxxx/xxxx…"
+      },
+      "toupp": { "is_external": false, "is_cinc": false },
+      "regulations": { "allows_phone_automation": false },
+      "subscriptions": {
+        "email": { "can_receive_emails": true, "can_receive_property_alerts": true, "can_receive_favorite_updates": true },
+        "text": { "can_receive_texts": true, "has_ai_conversations_on": true }
+      }
+    }
+  ]
+}

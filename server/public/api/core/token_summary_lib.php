@@ -142,6 +142,8 @@ function token_read_whitelist(): array
         'cinc' => [
             'state', 'oauth_cinc_finish', 'oauth_disconnect',
             'cinc_token_refresh',
+            // Launch from selected leads (PR 3): reads the site's token.
+            'pb_dialsession_selection',
         ],
     ];
 }

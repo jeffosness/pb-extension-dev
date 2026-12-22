@@ -209,6 +209,51 @@ final class CincHelpersTest extends TestCase
         $this->assertArrayNotHasKey('agent_status', $diag);
     }
 
+    /** A lead shaped like GET site/leads (sandbox capture, 2026-12-22). */
+    private function lead(array $over = []): array
+    {
+        return array_replace_recursive([
+            'id' => 'MM8FF6B4BA87C244C18955C46AA9EC8566',
+            'info' => [
+                'status' => 'unworked',
+                'contact' => [
+                    'first_name' => 'Rachel', 'last_name' => 'Sample', 'email' => 'r@example.com',
+                    'phone_numbers' => ['cell_phone' => '2028388961'],
+                    'mailing_address' => ['street' => '1 Main St', 'city' => 'Austin', 'state' => 'TX', 'postal_or_zip' => '78701'],
+                ],
+            ],
+            'labels' => [],
+        ], $over);
+    }
+
+    #[Test]
+    public function normalizes_a_lead_for_the_dial_session(): void
+    {
+        $n = cinc_normalize_lead($this->lead(['info' => ['contact' => ['phone_numbers' => ['home_phone' => '5125550100', 'work_phone' => '2028388961']]]]));
+        $ok = $n['ok'];
+        $this->assertSame('MM8FF6B4BA87C244C18955C46AA9EC8566', $ok['id']);
+        $this->assertSame(['Rachel', 'Sample', 'r@example.com'], [$ok['first_name'], $ok['last_name'], $ok['email']]);
+        // Cell first, then home; a duplicate number is listed once.
+        $this->assertSame('2028388961', $ok['phone']);
+        $this->assertSame(['5125550100'], $ok['additional']);
+        $this->assertSame(['address1' => '1 Main St', 'city' => 'Austin', 'state' => 'TX', 'zip' => '78701'], $ok['address']);
+        $this->assertSame($ok, cinc_normalize_lead(cinc_lead_from_response(['lead' => $this->lead(['info' => ['contact' => ['phone_numbers' => ['home_phone' => '5125550100', 'work_phone' => '2028388961']]]])]))['ok']);
+    }
+
+    #[Test]
+    public function skips_leads_that_must_not_be_dialed(): void
+    {
+        foreach (['DO NOT CALL', 'Minor - Do not call', 'do-not-call', 'DNC list'] as $label) {
+            $this->assertSame(['skip' => 'dnc'], cinc_normalize_lead($this->lead(['labels' => [['id' => 'L1', 'name' => $label]]])), $label);
+        }
+        // A label that only mentions calling is fine.
+        $this->assertArrayHasKey('ok', cinc_normalize_lead($this->lead(['labels' => [['name' => 'Call back Friday']]])));
+        $this->assertSame(['skip' => 'trash'], cinc_normalize_lead($this->lead(['info' => ['status' => 'trash']])));
+        $this->assertSame(['skip' => 'no_phone'], cinc_normalize_lead($this->lead(['info' => ['contact' => ['phone_numbers' => ['cell_phone' => '']]]])));
+        $this->assertSame(['skip' => 'bad_lead'], cinc_normalize_lead(['id' => '../x']));
+        $this->assertSame(['skip' => 'bad_lead'], cinc_normalize_lead(null));
+    }
+
     #[Test]
     public function the_login_email_comes_from_username_as_site_me_returns_it(): void
     {

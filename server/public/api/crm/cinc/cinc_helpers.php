@@ -524,3 +524,122 @@ function cinc_refresh_locked(string $siteKey, bool $force, bool $retryRejected, 
   ]);
   return $new['access_token'];
 }
+
+// ---------------------------------------------------------------------------
+// Leads (launch, GH #307)
+// ---------------------------------------------------------------------------
+
+/**
+ * GET several CINC paths in parallel (a few at a time). Returns
+ * [path => [$code, $json|null, $info]] in the caller's order. Tests replace
+ * CINC via $GLOBALS['cinc_http'] (called once per path).
+ */
+function cinc_get_json_multi(string $accessToken, array $paths, string $authStyle = 'bare', int $concurrency = 5, int $timeout = 20): array {
+  $out = [];
+  if (isset($GLOBALS['cinc_http']) && is_callable($GLOBALS['cinc_http'])) {
+    foreach ($paths as $p) {
+      list($code, $json, , $info) = ($GLOBALS['cinc_http'])('GET', $p);
+      $out[$p] = [$code, $json, $info];
+    }
+    return $out;
+  }
+  $auth = $authStyle === 'bearer' ? 'Bearer ' . $accessToken : $accessToken;
+  foreach (array_chunk(array_values($paths), max(1, $concurrency)) as $chunk) {
+    $mh = curl_multi_init();
+    $handles = [];
+    foreach ($chunk as $p) {
+      $ch = curl_init(CINC_API_BASE . ltrim($p, '/'));
+      curl_setopt_array($ch, [
+        CURLOPT_HTTPHEADER     => ['Accept: application/json', 'Authorization: ' . $auth],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT        => $timeout,
+      ]);
+      curl_multi_add_handle($mh, $ch);
+      $handles[$p] = $ch;
+    }
+    do {
+      $status = curl_multi_exec($mh, $running);
+      if ($running) curl_multi_select($mh, 1.0);
+    } while ($running && $status === CURLM_OK);
+    foreach ($handles as $p => $ch) {
+      $raw  = curl_multi_getcontent($ch);
+      $err  = curl_error($ch);
+      $info = curl_getinfo($ch);
+      $info['raw_body'] = is_string($raw) ? $raw : '';
+      if ($err) $info['curl_error'] = $err;
+      $json = is_string($raw) ? json_decode($raw, true) : null;
+      $out[$p] = [$err ? 0 : (int)($info['http_code'] ?? 0), is_array($json) ? $json : null, $info];
+      curl_multi_remove_handle($mh, $ch);
+      curl_close($ch);
+    }
+    curl_multi_close($mh);
+  }
+  return $out;
+}
+
+/** The lead object from GET site/leads/{id} (bare or wrapped in "lead"). */
+function cinc_lead_from_response($json): ?array {
+  if (!is_array($json)) return null;
+  if (isset($json['lead']) && is_array($json['lead'])) return $json['lead'];
+  return isset($json['id']) ? $json : null;
+}
+
+/**
+ * Does the lead carry a do-not-call label? Matches label names like
+ * "DO NOT CALL", "Minor - Do not call", "DNC" (case/spacing-insensitive).
+ */
+function cinc_lead_is_dnc(array $lead): bool {
+  foreach (($lead['labels'] ?? []) as $label) {
+    $name = is_array($label) ? ($label['name'] ?? '') : $label;
+    if (!is_string($name)) continue;
+    if (preg_match('/do\s*-?\s*not\s*-?\s*call|\bdnc\b/i', $name)) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalize a CINC lead for a PhoneBurner dial session, or return a skip
+ * reason. Shape (sandbox capture 2026-12-22): id, info.status,
+ * info.contact.{first_name,last_name,email,phone_numbers{cell_phone,
+ * home_phone,work_phone},mailing_address{street,city,state,postal_or_zip}},
+ * labels[{name}].
+ * Returns ['ok' => array] or ['skip' => 'dnc'|'no_phone'|'trash'|'bad_lead'].
+ */
+function cinc_normalize_lead(?array $lead): array {
+  if (!is_array($lead) || !is_string($lead['id'] ?? null) || !preg_match('/^[A-Za-z0-9]{6,64}$/', $lead['id'])) {
+    return ['skip' => 'bad_lead'];
+  }
+  $info    = is_array($lead['info'] ?? null) ? $lead['info'] : [];
+  $contact = is_array($info['contact'] ?? null) ? $info['contact'] : [];
+  if (strtolower((string)($info['status'] ?? '')) === 'trash') return ['skip' => 'trash'];
+  if (cinc_lead_is_dnc($lead)) return ['skip' => 'dnc'];
+
+  $nums = is_array($contact['phone_numbers'] ?? null) ? $contact['phone_numbers'] : [];
+  $phones = [];
+  foreach (['cell_phone', 'home_phone', 'work_phone'] as $k) {
+    $p = trim((string)($nums[$k] ?? ''));
+    if ($p !== '' && preg_match('/\d{7,}/', preg_replace('/\D/', '', $p)) && !in_array($p, $phones, true)) {
+      $phones[] = $p;
+    }
+  }
+  if (!$phones) return ['skip' => 'no_phone'];
+
+  $addr = [];
+  $m = is_array($contact['mailing_address'] ?? null) ? $contact['mailing_address'] : null;
+  if ($m !== null) {
+    foreach (['street' => 'address1', 'city' => 'city', 'state' => 'state', 'postal_or_zip' => 'zip'] as $from => $to) {
+      if (array_key_exists($from, $m)) $addr[$to] = $m[$from];
+    }
+  }
+
+  return ['ok' => [
+    'id'         => $lead['id'],
+    'first_name' => trim((string)($contact['first_name'] ?? '')),
+    'last_name'  => trim((string)($contact['last_name'] ?? '')),
+    'email'      => trim((string)($contact['email'] ?? '')),
+    'phone'      => $phones[0],
+    'additional' => array_slice($phones, 1),
+    'address'    => $addr ?: null,
+  ]];
+}
