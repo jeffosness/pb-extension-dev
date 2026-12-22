@@ -817,18 +817,7 @@ See **[SERVER_SETUP.md](SERVER_SETUP.md)** — end-to-end provisioning runbook (
 
 **`config.php` is protected from accidental edits** on the production server using Linux's immutable file attribute (`chattr +i`). This prevents anyone — including root — from modifying or deleting the file until the flag is removed.
 
-**To edit `config.php` on the server:**
-
-```bash
-# 1. Unlock the file (remove immutable flag)
-sudo chattr -i /opt/pb-extension-dev/server/public/config.php
-
-# 2. Edit the file
-sudo nano /opt/pb-extension-dev/server/public/config.php
-
-# 3. Lock it again (restore immutable flag)
-sudo chattr +i /opt/pb-extension-dev/server/public/config.php
-```
+**To edit `config.php` on the server:** follow the runbook in [SERVER_SETUP.md → "Changing config.php on the running server"](SERVER_SETUP.md#changing-configphp-on-the-running-server-the-runbook), every time, word for word: connect (with keep-alive), back up, unlock, edit, `php -l`, confirm the key loads, relock, health check, delete the backup. Don't improvise a shorter version; a syntax error in `config.php` takes the whole environment down.
 
 **To check if the file is locked:**
 
