@@ -1589,6 +1589,76 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       // -------------------------
+      // CINC L3 (GH #307): launch from the leads checked on the CINC page
+      // (or the open lead). The server reads each lead with the site's
+      // shared CINC connection; the tab drives follow-me.
+      // -------------------------
+      if (msg.type === "CINC_LAUNCH_FROM_SELECTED") {
+        if (!cincEnabled()) {
+          return sendResponse({ ok: false, error: "CINC isn't available in this version." });
+        }
+        const [cincTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!cincTab || cincTab.id == null || detectCrmFromUrl(cincTab.url || "").crmId !== "cinc") {
+          return sendResponse({ ok: false, error: "Open your CINC leads page, then launch." });
+        }
+
+        await ensureContentScript(cincTab.id);
+        const selected = await new Promise((resolve) => {
+          chrome.tabs.sendMessage(cincTab.id, { type: "CINC_GET_SELECTED_IDS" }, { frameId: 0 }, (res) => {
+            if (chrome.runtime.lastError) return resolve({ error: chrome.runtime.lastError.message });
+            resolve(res);
+          });
+        });
+        if (!selected || selected.error) {
+          return sendResponse({ ok: false, error: selected?.error || "Could not read CINC leads." });
+        }
+        const leadIds = Array.isArray(selected.ids) ? selected.ids : [];
+        if (!leadIds.length) {
+          return sendResponse({ ok: false, error: "No leads found on this page. Open your Leads list." });
+        }
+
+        const hp = deriveHostPathFromTabUrl(cincTab.url || "");
+        try {
+          await api("core/track_crm_usage.php", {
+            crm_id: "cinc",
+            host: hp.host || "",
+            path: hp.path || "",
+            level: 3,
+            object_type: "leads",
+            selected_count: leadIds.length,
+            launch_source: selected.source === "record" ? "record" : "selection",
+          });
+        } catch (e) {}
+
+        const resp = await api("crm/cinc/pb_dialsession_selection.php", {
+          host: hp.host || "",
+          lead_ids: leadIds,
+          context: { url: selected.url || cincTab.url || null, title: selected.title || null },
+        });
+
+        const sessionToken = resp.session_token || resp.data?.session_token || null;
+        const tempCode = resp.temp_code || resp.data?.temp_code || null;
+        const dialUrl = resp.launch_url || resp.dialsession_url || resp.data?.launch_url || null;
+        if (!sessionToken || !dialUrl) {
+          return sendResponse({ ok: false, error: resp?.error || "Failed to create dial session.", details: resp });
+        }
+
+        await registerSessionForTab(cincTab.id, sessionToken, tempCode, BASE_URL);
+        // The popup opens the dialer window itself, AFTER it has shown the
+        // skipped-leads summary: opening it here would take focus and close
+        // the popup before the rep sees what was skipped.
+        return sendResponse({
+          ok: true,
+          sessionToken,
+          dialUrl,
+          contacts_sent: resp.contacts_sent,
+          skipped: resp.skipped,
+          counts: resp.counts,
+          truncated: !!resp.truncated,
+        });
+      }
+
+      // -------------------------
       // Leap CRM L3 (GH #292): launch from a workflow stage. The server builds
       // the list (newest first, excluded flags / cooldown / attempts applied);
       // the Leap tab is only needed so follow-me can drive it.

@@ -42,6 +42,7 @@ real values behind masked enums). Single files are listed here.
 
 | Folder / file | Source | Captured | Notes |
 |---|---|---|---|
+| [`cinc/`](cinc/README.md) | CINC sandbox site, dev capture (GH #307) | 2026-12-22 | site/me, agent record, agents list, leads list. `site/me` has no URL; the site host comes from `info.url` dashboard links. |
 | [`agencyzoom/`](agencyzoom/README.md) | Live test agency (GH #277) | 2026-12-04 | Auth, employees, leads list, notes, tasks. |
 | [`phoneburner/`](phoneburner/README.md) | Real PhoneBurner webhooks | — | `call_done`. Read before parsing any PB webhook. |
 | `forth/get_contact.json` | SetForth Complete API Documentation, Get Contact example (pp. 48-49) | 2026-08-21 (doc export) | `object` is `"contact"`. `address.state` is a 2-letter code. No country key. |

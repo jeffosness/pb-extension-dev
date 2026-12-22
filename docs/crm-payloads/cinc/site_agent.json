@@ -1,0 +1,23 @@
+{
+  "agent": {
+    "id": "XX9999X99X9X999XX9X999999X99X9XX99",
+    "logged_in_date": "9999-99-99X99:99:99.999X",
+    "registered_date": "9999-99-99X99:99:99.999X",
+    "username": "Xxxx@xxxxxxxxxxx.xxx",
+    "info": {
+      "status": "xxxxxx",
+      "contact": {
+        "first_name": "Xxxx",
+        "last_name": "Xxxxxx",
+        "email": "Xxxx@xxxxxxxxxxx.xxx"
+      },
+      "updated_date": "9999-99-99X99:99:99.999X",
+      "url": "xxxxx://xxxxxxxxxxx.xxxxxxxxxxx.xxx/xxxxxxxxx/xxx#xxxxxxxx/x…"
+    },
+    "subscriptions": {
+      "email": { "can_receive_emails": true },
+      "text": { "can_receive_texts": true }
+    },
+    "roles": ["xxxxxx", "xxxxx"]
+  }
+}

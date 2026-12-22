@@ -788,25 +788,34 @@ function isCincL3(ctx) {
 // every agent on that site dials from it. state.php answers for this page's
 // host. Launching comes in a later PR; for now the card shows the connection
 // and what a launch would use.
+let CINC_UI_GEN = 0;
 async function refreshCincDialUi() {
+  const gen = ++CINC_UI_GEN; // a newer refresh wins; stale ones stop touching the UI
   try {
-    await refreshCincDialUiInner();
+    await refreshCincDialUiInner(gen);
   } catch (e) {
+    if (gen !== CINC_UI_GEN) return; // a newer refresh owns the card
     const status = $("cinc-dial-status");
     if (status) status.textContent = "Could not check CINC: " + (e?.message || String(e));
   }
 }
 
-async function refreshCincDialUiInner() {
+async function refreshCincDialUiInner(gen) {
   const status = $("cinc-dial-status");
   const connectBtn = $("cinc-connect");
+  const launchBtn = $("cinc-launch");
   const disconnectBtn = $("cinc-disconnect");
+  const settingsCard = $("cinc-settings-card");
+  const settingsStatus = $("cinc-settings-status");
   if (!status) return;
   setVisible(connectBtn, false);
+  setVisible(launchBtn, false);
   setVisible(disconnectBtn, false);
+  setVisible(settingsCard, false);
   status.textContent = "Checking CINC connection…";
 
   const state = await hsPost("crm/cinc/state.php", { host: ACTIVE_CTX?.host || "" });
+  if (gen !== CINC_UI_GEN) return;
   // hsPost returns {} for a non-JSON reply (server error page): treat anything
   // but an explicit ok as a failure, never as "PhoneBurner not connected".
   if (!state || state.ok !== true) {
@@ -818,6 +827,11 @@ async function refreshCincDialUiInner() {
     return;
   }
   if (!state.cinc_ready) {
+    if (state.needs_reconnect && state.connected_by_you) {
+      setVisible(settingsCard, true);
+      setVisible(disconnectBtn, true);
+      if (settingsStatus) settingsStatus.textContent = `${state.site_host || "This CINC site"}: needs to be reconnected.`;
+    }
     status.textContent = state.needs_reconnect
       ? "CINC needs to be reconnected for this site. A broker or the site owner can reconnect it here."
       : "CINC isn't connected for this site yet. A broker or the site owner connects once, and every agent on the site can dial.";
@@ -828,15 +842,20 @@ async function refreshCincDialUiInner() {
     }
     return;
   }
-  setVisible(disconnectBtn, !!state.connected_by_you);
   const who = state.connected_by_you ? "Connected by you." : "Connected by your broker.";
-  if (state.refresh_failing) {
-    status.textContent = `${who} PhoneBurner is having trouble reaching CINC right now, so dialing may not work. Try again in a few minutes.`;
-    return;
+  // Settings tab: connection status; Disconnect only for whoever connected it.
+  setVisible(settingsCard, true);
+  setVisible(disconnectBtn, !!state.connected_by_you);
+  if (settingsStatus) {
+    settingsStatus.textContent = `${state.site_host || "This CINC site"}: ${who}`;
   }
+  const trouble = state.refresh_failing
+    ? " PhoneBurner had trouble reaching CINC recently, so launching may fail; try again in a few minutes if it does."
+    : "";
 
   status.textContent = "Reading leads on this page…";
   const resp = await sendToBackground({ type: "CINC_GET_SELECTION" });
+  if (gen !== CINC_UI_GEN) return;
   if (!resp || !resp.ok) {
     status.textContent = `${who} ${getErrorMessage(resp, "Could not read CINC leads.")}`;
     return;
@@ -844,13 +863,77 @@ async function refreshCincDialUiInner() {
   const n = Array.isArray(resp.ids) ? resp.ids.length : 0;
   let text;
   if (resp.source === "record") text = "This lead is ready to dial.";
+  else if (n === 0 && resp.unreadable_rows > 0) text = "Couldn't read the lead ids on this page. Please tell PhoneBurner support (CINC may have changed its page).";
   else if (n === 0) text = "No leads found on this page. Open your Leads list.";
   else if (resp.source === "selected") text = `${n} selected lead${n === 1 ? "" : "s"} ready to dial.`;
   else text = `${n} lead${n === 1 ? "" : "s"} on this page ready to dial (none checked, so all of them).`;
   if (resp.select_all_matching) {
     text += ` CINC shows ${resp.checked_total} selected, but only leads on this page can be dialed. Raise the page size to 100 to include more.`;
   }
-  status.textContent = `${who} ${text} Launching is coming soon.`;
+  status.textContent = `${who} ${text}${trouble}`;
+  if (launchBtn && n > 0) {
+    launchBtn.textContent = resp.source === "record" ? "Dial this lead" : `Launch dial session (${n})`;
+    launchBtn.disabled = false;
+    setVisible(launchBtn, true);
+  }
+}
+
+async function launchCincDialSession() {
+  const btn = $("cinc-launch");
+  const status = $("cinc-dial-status");
+  if (btn) btn.disabled = true;
+
+  // Standing host permission for this CINC site, so the content script keeps
+  // following the rep's tab (follow-me) after navigation. Best effort, as for
+  // Forth: launching still works without it.
+  if (status) status.textContent = "Requesting page access…";
+  try {
+    await requestOptionalPermissionForActiveSiteBestEffort();
+  } catch (e) { /* best effort */ }
+
+  if (status) {
+    status.textContent = "Building dial session from your CINC leads…";
+    status.classList.add("loading");
+  }
+  const resp = await sendToBackground({ type: "CINC_LAUNCH_FROM_SELECTED" });
+  if (status) status.classList.remove("loading");
+
+  if (!resp || !resp.ok) {
+    const errorMsg = getErrorMessage(resp, "Failed to launch dial session.");
+    if (status) status.textContent = errorMsg;
+    if (btn) btn.disabled = false;
+    await showAlert(errorMsg);
+    return;
+  }
+
+  const c = resp.counts || {};
+  const skippedBits = [];
+  if (c.dnc) skippedBits.push(`${c.dnc} marked do not call`);
+  if (c.dnc_unknown) skippedBits.push(`${c.dnc_unknown} whose do-not-call status couldn't be checked`);
+  if (c.no_phone) skippedBits.push(`${c.no_phone} without a phone`);
+  if (c.trash) skippedBits.push(`${c.trash} in the trash`);
+  const failed = (c.fetch_failed || 0) + (c.not_found || 0);
+  if (failed) skippedBits.push(`${failed} CINC couldn't load`);
+  if (c.bad_lead) skippedBits.push(`${c.bad_lead} CINC returned in an unexpected format`);
+  let summary = skippedBits.length ? `Skipped ${skippedBits.join(", ")}.` : "";
+  if (resp.truncated) summary += " Only the first 100 leads were included.";
+  if (status) status.textContent = ("Dial session launched! " + summary).trim();
+  // Open the dialer right away but UNFOCUSED, so the session is never lost
+  // even if the rep clicks away from the summary below; bring it to the front
+  // once they've read it.
+  let dialWin = null;
+  try {
+    dialWin = await chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: false, width: 1200, height: 900 });
+  } catch (e) { /* fall through: focused open below */ }
+  if (summary) {
+    await showAlert(`Dial session ready with ${resp.contacts_sent} lead(s). ${summary}`.trim());
+  }
+  if (dialWin && dialWin.id != null) {
+    try { await chrome.windows.update(dialWin.id, { focused: true }); } catch (e) {}
+  } else {
+    chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
+  }
+  window.close();
 }
 
 async function startCincOAuth() {
@@ -887,6 +970,7 @@ async function disconnectCinc() {
     await showAlert(getErrorMessage(resp, "Failed to disconnect CINC."));
     return;
   }
+  activateTab("dial");
   refreshCincDialUi();
 }
 
@@ -909,6 +993,7 @@ function applyContextVisibility(ctx, pbConnected) {
 
   // CINC (GH #307): dial card on CINC pages.
   setVisible($("cinc-dial-card"), isCinc);
+  if (!isCinc) setVisible($("cinc-settings-card"), false); // refreshCincDialUi shows it on a connected site
   if (isCinc) refreshCincDialUi();
 
   // Inline Connect prompts — shown on the Dial tab when the user is on a
@@ -3261,6 +3346,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // CINC (GH #307)
   $("cinc-connect")?.addEventListener("click", startCincOAuth);
   $("cinc-disconnect")?.addEventListener("click", disconnectCinc);
+  $("cinc-launch")?.addEventListener("click", launchCincDialSession);
 
   // Apollo CRM
   $("apollo-dial-action")?.addEventListener("click", async () => {

@@ -609,7 +609,7 @@
           </div>
           <div id="cinc-dial-status" class="status"></div>
           <button id="cinc-connect" class="primary hidden">Connect CINC</button>
-          <button id="cinc-disconnect" class="danger hidden">Disconnect CINC for this site</button>
+          <button id="cinc-launch" class="primary hidden">Launch dial session</button>
         </div>
 
         <!-- Apollo Sequences — call tasks (any page when connected) -->
@@ -841,6 +841,18 @@
             for this browser session.
           </div>
           <button id="forth-disconnect" class="danger">Disconnect Forth</button>
+        </div>
+
+        <!-- CINC Settings (GH #307): shown on a connected CINC site -->
+        <div id="cinc-settings-card" class="card hidden">
+          <div class="card-title">CINC Connection</div>
+          <div id="cinc-settings-status" class="status"></div>
+          <div class="help-text mt-10">
+            CINC is connected once per CINC site by a broker or the site owner,
+            and every agent on the site dials from it. Disconnecting stops
+            dialing from CINC for the whole site until someone connects again.
+          </div>
+          <button id="cinc-disconnect" class="danger hidden">Disconnect CINC for this site</button>
         </div>
 
         <!-- AgencyZoom Settings (only when AgencyZoom call logging is connected) -->

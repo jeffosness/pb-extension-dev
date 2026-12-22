@@ -142,6 +142,8 @@ function token_read_whitelist(): array
         'cinc' => [
             'state', 'oauth_cinc_finish', 'oauth_disconnect',
             'cinc_token_refresh',
+            // Launch from selected leads (PR 3): reads the site's token.
+            'pb_dialsession_selection',
         ],
     ];
 }
@@ -256,7 +258,10 @@ function compute_token_summary(): array
 
             // Anomaly check 2: burst — many reads from same client in 5 min.
             // Skip endpoints that are expected to be polled (e.g. state.php).
-            if ($evt === 'read' && $cid !== ''
+            // CINC is exempt: its token belongs to a whole SITE (cid is the
+            // site, not a browser), so every agent at a busy brokerage reads
+            // the same cid. Dozens of reads in 5 min there is normal (GH #307).
+            if ($evt === 'read' && $cid !== '' && $prov !== 'cinc'
                 && !in_array($ep, $BURST_EXCLUDE_ENDPOINTS, true)) {
                 $bucket = $cid . '|' . floor($t / 300);
                 if (!isset($burst_buckets[$bucket])) {

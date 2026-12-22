@@ -209,11 +209,94 @@ final class CincHelpersTest extends TestCase
         $this->assertArrayNotHasKey('agent_status', $diag);
     }
 
+    /** Made-up lead in the captured shape (docs/crm-payloads/cinc); 555 numbers only. */
+    private const LEAD_ID = 'MM00000000000000000000000000000001';
+
+    private function lead(array $over = []): array
+    {
+        return array_replace_recursive([
+            'id' => self::LEAD_ID,
+            'info' => [
+                'status' => 'unworked',
+                'contact' => [
+                    'first_name' => 'Pat', 'last_name' => 'Example', 'email' => 'pat@example.com',
+                    'phone_numbers' => ['cell_phone' => '2025550101'],
+                    'mailing_address' => ['street' => '1 Main St', 'city' => 'Austin', 'state' => 'TX', 'postal_or_zip' => '78701'],
+                ],
+            ],
+            'labels' => [],
+        ], $over);
+    }
+
+    #[Test]
+    public function lead_ids_must_have_the_cinc_shape(): void
+    {
+        $this->assertTrue(cinc_is_lead_id(self::LEAD_ID));
+        $this->assertTrue(cinc_is_lead_id('mm8ff6b4ba87c244c18955c46aa9ec8566'));
+        foreach (['labels', 'MM123', '../site/agents', self::LEAD_ID . 'X', 'ZZ0000000000000000000000000000000G', null, 123] as $bad) {
+            $this->assertFalse(cinc_is_lead_id($bad), var_export($bad, true));
+        }
+    }
+
+    #[Test]
+    public function normalizes_a_lead_for_the_dial_session(): void
+    {
+        $l = $this->lead(['info' => ['contact' => ['phone_numbers' => ['home_phone' => '(512) 555-0100', 'work_phone' => '1-202-555-0101']]]]);
+        $ok = cinc_normalize_lead($l)['ok'];
+        $this->assertSame(self::LEAD_ID, $ok['id']);
+        $this->assertSame(['Pat', 'Example', 'pat@example.com'], [$ok['first_name'], $ok['last_name'], $ok['email']]);
+        // Cell first; home next as an OBJECT (PB drops bare strings); work is
+        // the same number as cell in another format, so it's listed once.
+        $this->assertSame('2025550101', $ok['phone']);
+        $this->assertSame([['number' => '(512) 555-0100', 'phone_type' => '1', 'phone_label' => 'Home']], $ok['additional']);
+        $this->assertSame(['address1' => '1 Main St', 'city' => 'Austin', 'state' => 'TX', 'zip' => '78701'], $ok['address']);
+        $this->assertNull($ok['automation_allowed']);
+        // Wrapped in "lead" (single-lead response) normalizes the same.
+        $this->assertSame($ok, cinc_normalize_lead(cinc_lead_from_response(['lead' => $l]))['ok']);
+        // CINC's automation flag is reported, not acted on.
+        $this->assertFalse(cinc_normalize_lead($this->lead(['regulations' => ['allows_phone_automation' => false]]))['ok']['automation_allowed']);
+    }
+
+    #[Test]
+    public function do_not_call_labels_are_recognized(): void
+    {
+        foreach (['DO NOT CALL', 'Minor - Do not call', 'do_not_call', 'Do.Not.Call', "Don't Call", 'DNC', 'DNC list', 'DNC_list', 'No Calls', 'No-call', 'Do Not Contact', 'Do Not Phone', "Don\u{2019}t Call", "Do\u{00A0}Not\u{00A0}Call"] as $name) {
+            $this->assertTrue(cinc_label_means_dnc($name), $name);
+            $this->assertSame(['skip' => 'dnc'], cinc_normalize_lead($this->lead(['labels' => [['id' => 'L1', 'name' => $name]]])), $name);
+        }
+        foreach (['Call back Friday', 'Bad phone number disconnected', 'X: Has a Realtor', 'Phone number is disconnected.', 'Nocturnal', 'Seconds', 'No call back yet'] as $name) {
+            $this->assertFalse(cinc_label_means_dnc($name), $name);
+        }
+    }
+
+    #[Test]
+    public function the_do_not_call_check_fails_closed(): void
+    {
+        // Labels missing, not a list, or in a shape we don't know: never dialed.
+        $noLabels = $this->lead();
+        unset($noLabels['labels']);
+        $this->assertSame(['skip' => 'dnc_unknown'], cinc_normalize_lead($noLabels));
+        $this->assertSame(['skip' => 'dnc_unknown'], cinc_normalize_lead($this->lead(['labels' => 'DO NOT CALL'])));
+        $this->assertSame(['skip' => 'dnc_unknown'], cinc_normalize_lead($this->lead(['labels' => [['id' => 'L1', 'title' => 'DO NOT CALL']]])));
+        // Plain string labels are understood.
+        $this->assertSame(['skip' => 'dnc'], cinc_normalize_lead($this->lead(['labels' => ['DO NOT CALL']])));
+        $this->assertArrayHasKey('ok', cinc_normalize_lead($this->lead(['labels' => ['Hot lead']])));
+    }
+
+    #[Test]
+    public function skips_leads_that_cannot_be_dialed(): void
+    {
+        $this->assertSame(['skip' => 'trash'], cinc_normalize_lead($this->lead(['info' => ['status' => 'trash']])));
+        $this->assertSame(['skip' => 'no_phone'], cinc_normalize_lead($this->lead(['info' => ['contact' => ['phone_numbers' => ['cell_phone' => '']]]])));
+        $this->assertSame(['skip' => 'bad_lead'], cinc_normalize_lead(['id' => '../x']));
+        $this->assertSame(['skip' => 'bad_lead'], cinc_normalize_lead(null));
+    }
+
     #[Test]
     public function the_login_email_comes_from_username_as_site_me_returns_it(): void
     {
         // GET site/me as captured on the sandbox (2026-12-22): no info block.
-        $me = ['agent' => ['username' => 'Broker@Brokerage.example', 'id' => 'MM8047C09C4A644AC4A065877A52E1FB85', 'roles' => ['broker', 'agent']]];
+        $me = ['agent' => ['username' => 'Broker@Brokerage.example', 'id' => 'MM00000000000000000000000000000002', 'roles' => ['broker', 'agent']]];
         $agent = cinc_me_agent($me);
         $this->assertSame('broker@brokerage.example', cinc_agent_email($agent));
         $this->assertNull(cinc_site_host_from_agent($agent), 'site/me carries no URL; the host comes from the agent record or a lead');
