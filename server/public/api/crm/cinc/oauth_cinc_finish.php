@@ -8,10 +8,11 @@
 // - exchange code -> tokens at CINC's token endpoint
 // - GET site/me with the new token: its info.url names the CINC SITE. That,
 //   never anything the browser sent, decides which site's connection this is.
-// - the CINC login must be the SAME person as the PhoneBurner user who
-//   started (emails match). Otherwise anyone could start a connect and get
-//   another brokerage's broker to approve it, ending up owning that site's
-//   connection.
+// - the CINC login must belong to the same owner as the PhoneBurner user who
+//   started: the same email, or both on the same company domain (not a free
+//   provider like gmail.com; cinc_emails_same_owner). Otherwise anyone could
+//   start a connect and get another brokerage's broker to approve it, ending
+//   up owning that site's connection.
 // - save ONE connection for the site under the site lock. A working
 //   connection made by someone else is never silently replaced: they
 //   disconnect first (or it has already stopped working).
@@ -166,16 +167,20 @@ $siteKey    = cinc_site_key($siteHost);
 $roles      = cinc_agent_roles($agent);
 $agentEmail = cinc_agent_email($agent);
 
-// 3. The CINC login must be the PhoneBurner user who started this connect.
-if ($agentEmail === null || !hash_equals($pbEmail, $agentEmail)) {
+// 3. The CINC login must belong to the PhoneBurner user who started this
+//    connect: same email, or same company domain (Jeff, 2026-12-22).
+if ($agentEmail === null || !cinc_emails_same_owner($pbEmail, $agentEmail)) {
     api_log('cinc_oauth_finish.reject.email_mismatch', [
         'client_id_hash'  => $cidHash,
         'site_key'        => substr($siteKey, 0, 12),
         'has_agent_email' => $agentEmail !== null,
+        'same_domain'     => $agentEmail !== null
+            && substr((string)strrchr($agentEmail, '@'), 1) === substr((string)strrchr($pbEmail, '@'), 1),
     ]);
     cinc_finish_page('CINC was not connected',
-        'The CINC login you used doesn\'t match the email on the PhoneBurner account that started this connection. '
-        . 'Sign in to CINC with the same email you use for PhoneBurner, then click "Connect CINC" in the extension again.', 403);
+        'The CINC login you used doesn\'t match the PhoneBurner account that started this connection. '
+        . 'Use the same email in both, or emails on your company\'s own domain (for example both @yourbrokerage.com), '
+        . 'then click "Connect CINC" in the extension again.', 403);
 }
 
 // 4. Save the site's connection under its lock (a refresh can't interleave).
@@ -227,6 +232,7 @@ api_log('cinc_oauth_finish.ok', [
     'site_key'       => substr($siteKey, 0, 12),
     'site_host'      => $siteHost, // the brokerage's public website domain
     'outcome'        => $outcome,
+    'email_match'    => hash_equals($pbEmail, $agentEmail) ? 'exact' : 'company_domain',
     'roles'          => $roles,
     'scope'          => $tokens['scope'] ?? null,
     'auth_style'     => $authStyle,

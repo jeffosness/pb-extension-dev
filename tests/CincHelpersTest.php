@@ -261,6 +261,24 @@ final class CincHelpersTest extends TestCase
     }
 
     #[Test]
+    public function connect_requires_the_same_email_or_the_same_company_domain(): void
+    {
+        // Same address (any case).
+        $this->assertTrue(cinc_emails_same_owner('Jeff@PhoneBurner.com', 'jeff@phoneburner.com'));
+        // A brokerage's shared PhoneBurner login and its broker, same company domain.
+        $this->assertTrue(cinc_emails_same_owner('help@brokerage.example', 'tj@brokerage.example'));
+        // Free providers prove nothing: two gmail users are strangers.
+        $this->assertFalse(cinc_emails_same_owner('someone@gmail.com', 'broker@gmail.com'));
+        $this->assertFalse(cinc_emails_same_owner('someone@outlook.com', 'broker@outlook.com'));
+        // Different companies, or a look-alike subdomain.
+        $this->assertFalse(cinc_emails_same_owner('a@brokerage.example', 'b@other.example'));
+        $this->assertFalse(cinc_emails_same_owner('a@evil.brokerage.example', 'b@brokerage.example'));
+        $this->assertFalse(cinc_emails_same_owner('', 'b@brokerage.example'));
+        // Same free address is still the same person.
+        $this->assertTrue(cinc_emails_same_owner('broker@gmail.com', 'broker@gmail.com'));
+    }
+
+    #[Test]
     public function the_site_lock_is_reentrant(): void
     {
         $k = cinc_site_key('lock.cinc-test.example');

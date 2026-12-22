@@ -189,6 +189,37 @@ function cinc_agent_email(?array $agent): ?string {
 }
 
 /**
+ * Free / personal email providers. Two addresses on one of these share
+ * nothing but the provider, so a domain match there proves nothing.
+ */
+const CINC_FREE_EMAIL_DOMAINS = [
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'rocketmail.com',
+  'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com',
+  'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net',
+  'mail.com', 'zoho.com', 'yandex.com', 'comcast.net', 'att.net', 'sbcglobal.net',
+  'verizon.net', 'cox.net', 'charter.net', 'bellsouth.net', 'earthlink.net',
+];
+
+/**
+ * May the CINC login ($cincEmail) connect a site for the PhoneBurner user
+ * ($pbEmail)? Yes when they're the same address, or both are on the same
+ * COMPANY domain (not a free provider): e.g. a brokerage's PhoneBurner account
+ * help@brokerage.com and its broker tj@brokerage.com. This stops someone from
+ * getting another brokerage's broker to approve a connect they started,
+ * unless they already have an address on that brokerage's own domain.
+ */
+function cinc_emails_same_owner(string $pbEmail, string $cincEmail): bool {
+  $a = strtolower(trim($pbEmail));
+  $b = strtolower(trim($cincEmail));
+  if ($a === '' || $b === '') return false;
+  if (hash_equals($a, $b)) return true;
+  $da = substr((string)strrchr($a, '@'), 1);
+  $db = substr((string)strrchr($b, '@'), 1);
+  if ($da === '' || $da !== $db) return false;
+  return !in_array($da, CINC_FREE_EMAIL_DOMAINS, true);
+}
+
+/**
  * The agent's roles as a list of lowercase strings. CINC documents roles
  * (agent, broker, listing_agent, partner, owner, team_lead) but not the exact
  * shape, so accept a list of strings, a map of role => bool, or a single string.
