@@ -3185,6 +3185,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
     return true;
   }
+  // A short, dismissible note from the extension (e.g. which leads a launch
+  // skipped). Plain DOM + inline styles; top window only; replaces any
+  // previous note.
+  if (msg?.type === "PB_NOTICE") {
+    if (isTopWindow && typeof msg.text === "string" && msg.text) {
+      try {
+        var oldNote = document.getElementById("pb-ext-notice");
+        if (oldNote) oldNote.remove();
+        var note = document.createElement("div");
+        note.id = "pb-ext-notice";
+        note.setAttribute("role", "status");
+        note.style.cssText = "position:fixed;top:16px;right:16px;z-index:2147483647;max-width:380px;" +
+          "background:#1f2937;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:12px 36px 12px 14px;" +
+          "border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);";
+        note.textContent = msg.text.slice(0, 400);
+        var closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.setAttribute("aria-label", "Dismiss");
+        closeBtn.textContent = "\u00d7";
+        closeBtn.style.cssText = "position:absolute;top:6px;right:8px;background:none;border:0;color:#fff;font-size:18px;cursor:pointer;";
+        closeBtn.addEventListener("click", function () { note.remove(); });
+        note.appendChild(closeBtn);
+        (document.body || document.documentElement).appendChild(note);
+        setTimeout(function () { if (note.isConnected) note.remove(); }, 15000);
+      } catch (e) {}
+    }
+    sendResponse({ ok: true });
+    return true;
+  }
+
   if (msg?.type === "CTC_DEACTIVATE") {
     if (isTopWindow) pbCtcDeactivate();
     sendResponse({ ok: true });

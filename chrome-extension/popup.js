@@ -906,33 +906,9 @@ async function launchCincDialSession() {
     return;
   }
 
-  const c = resp.counts || {};
-  const skippedBits = [];
-  if (c.dnc) skippedBits.push(`${c.dnc} marked do not call`);
-  if (c.dnc_unknown) skippedBits.push(`${c.dnc_unknown} whose do-not-call status couldn't be checked`);
-  if (c.no_phone) skippedBits.push(`${c.no_phone} without a phone`);
-  if (c.trash) skippedBits.push(`${c.trash} in the trash`);
-  const failed = (c.fetch_failed || 0) + (c.not_found || 0);
-  if (failed) skippedBits.push(`${failed} CINC couldn't load`);
-  if (c.bad_lead) skippedBits.push(`${c.bad_lead} CINC returned in an unexpected format`);
-  let summary = skippedBits.length ? `Skipped ${skippedBits.join(", ")}.` : "";
-  if (resp.truncated) summary += " Only the first 100 leads were included.";
-  if (status) status.textContent = ("Dial session launched! " + summary).trim();
-  // Open the dialer right away but UNFOCUSED, so the session is never lost
-  // even if the rep clicks away from the summary below; bring it to the front
-  // once they've read it.
-  let dialWin = null;
-  try {
-    dialWin = await chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: false, width: 1200, height: 900 });
-  } catch (e) { /* fall through: focused open below */ }
-  if (summary) {
-    await showAlert(`Dial session ready with ${resp.contacts_sent} lead(s). ${summary}`.trim());
-  }
-  if (dialWin && dialWin.id != null) {
-    try { await chrome.windows.update(dialWin.id, { focused: true }); } catch (e) {}
-  } else {
-    chrome.windows.create({ url: resp.dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
-  }
+  // The background opened the dialer in front and put any "skipped" note on
+  // the CINC page itself.
+  if (status) status.textContent = "Dial session launched!";
   window.close();
 }
 

@@ -635,13 +635,17 @@ function cinc_label_means_dnc(string $name): bool {
 
 /**
  * Do-not-call status from the lead's labels: 'dnc', 'ok', or 'unknown' when
- * the labels can't be read in the expected shape. FAILS CLOSED: launch skips
- * 'unknown' too, so a shape we didn't expect never lets a DNC lead through.
- * The single-lead shape (GET site/leads/{id}) is captured on dev at the first
- * launch, with the label names logged, to confirm it.
+ * the labels are there but not in the expected shape. FAILS CLOSED: launch
+ * skips 'unknown' too, so a shape we didn't expect never lets a DNC lead
+ * through. Shape confirmed from GET site/leads/{id} (docs/crm-payloads/cinc).
  */
 function cinc_lead_dnc_status(array $lead): string {
-  if (!array_key_exists('labels', $lead) || !is_array($lead['labels'])) return 'unknown';
+  // CINC leaves `labels` out when a lead has none and sends
+  // [{id, name, color, created_by, applied_date}] when it has some (sandbox,
+  // 2026-12-22, both cases captured). So missing = no labels; anything else
+  // that isn't that shape is unknown and the lead is not dialed.
+  if (!array_key_exists('labels', $lead)) return 'ok';
+  if (!is_array($lead['labels'])) return 'unknown';
   foreach ($lead['labels'] as $label) {
     $name = is_array($label) ? ($label['name'] ?? null) : $label;
     if (!is_string($name)) return 'unknown';
