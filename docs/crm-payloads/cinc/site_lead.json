@@ -1,0 +1,38 @@
+{
+  "lead": {
+    "id": "XX9XX9X9XX99X999X99999X99XX9XX9999",
+    "uuid": "x99x9xxx-x999-9x9x-x9x9-xx999xxx9999",
+    "username": "xxxxxxxxxxxxx@xxxxxxxxxxx.xxx",
+    "registered_date": "9999-99-99X99:99:99.999X",
+    "verification": { "status": "xxxxxxxxxx" },
+    "info": {
+      "is_partial": false,
+      "is_buyer": true,
+      "is_seller": true,
+      "source": "Xxxxx Xxxxxxxx",
+      "status": "xxxxxxxx",
+      "contact": {
+        "first_name": "Xxxxxx",
+        "last_name": "Xxxxxx",
+        "phone_numbers": { "cell_phone": "9999999999" },
+        "email": "xxxxxxxxxxxxx@xxxxxxxxxxx.xxx",
+        "is_validated_email": false,
+        "is_validated_cell_phone": true,
+        "mailing_address": { "street": "999 Xxxxxxxxxxxx Xxxxxx XX", "city": "Xxxxxxxxxx", "state": "XX", "postal_or_zip": "99999" }
+      },
+      "updated_date": "9999-99-99X99:99:99.999X",
+      "url": "xxxxx://xxxxxxxxxxx.xxxxxxxxxxx.xxx/xxxxxxxxx/xxx#xxxxx/xxxx…"
+    },
+    "pipeline": { "stage": "Xxx Xxxx", "history": [{ "stage": "Xxx Xxxx", "staged_date": "9999-99-99X99:99:99.999X" }] },
+    "labels": [
+      { "id": "XX99XXXXX9999X9X9999X99999X9XXX999", "name": "Xxx Xxxx", "color": "#X999X9", "created_by": "XX9999X99X9X999XX9X999999X99X9XX99", "applied_date": "9999-99-99X99:99:99.999X" }
+    ],
+    "assigned_agents": { "primary_agent": { "id": "XX9999X99X9X999XX9X999999X99X9XX99" } },
+    "toupp": { "is_external": false, "is_cinc": false },
+    "regulations": { "allows_phone_automation": true },
+    "subscriptions": {
+      "email": { "can_receive_emails": true, "can_receive_property_alerts": true, "can_receive_favorite_updates": true },
+      "text": { "can_receive_texts": true, "has_ai_conversations_on": true }
+    }
+  }
+}

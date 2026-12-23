@@ -1644,9 +1644,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
 
         await registerSessionForTab(cincTab.id, sessionToken, tempCode, BASE_URL);
-        // The popup opens the dialer window itself, AFTER it has shown the
-        // skipped-leads summary: opening it here would take focus and close
-        // the popup before the rep sees what was skipped.
+        chrome.windows.create({ url: dialUrl, type: "popup", focused: true, width: 1200, height: 900 });
+
+        // What was skipped goes to a small banner on the CINC page (the popup
+        // closes when the dialer takes focus, and a blocking dialog there
+        // pushed the dialer behind the browser).
+        const c = resp.counts || {};
+        const bits = [];
+        if (c.dnc) bits.push(`${c.dnc} marked do not call`);
+        if (c.dnc_unknown) bits.push(`${c.dnc_unknown} whose do-not-call status couldn't be checked`);
+        if (c.no_phone) bits.push(`${c.no_phone} without a phone`);
+        if (c.trash) bits.push(`${c.trash} in the trash`);
+        const failed = (c.fetch_failed || 0) + (c.not_found || 0);
+        if (failed) bits.push(`${failed} CINC couldn't load`);
+        if (c.bad_lead) bits.push(`${c.bad_lead} CINC returned in an unexpected format`);
+        let notice = bits.length ? `Skipped ${bits.join(", ")}.` : "";
+        if (resp.truncated) notice += " Only the first 100 leads were included.";
+        if (notice) {
+          chrome.tabs.sendMessage(cincTab.id, {
+            type: "PB_NOTICE",
+            text: `PhoneBurner: dial session started with ${resp.contacts_sent} lead(s). ${notice.trim()}`,
+          }, { frameId: 0 }, () => { void chrome.runtime.lastError; });
+        }
         return sendResponse({
           ok: true,
           sessionToken,

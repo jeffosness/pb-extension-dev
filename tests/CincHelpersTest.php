@@ -272,10 +272,11 @@ final class CincHelpersTest extends TestCase
     #[Test]
     public function the_do_not_call_check_fails_closed(): void
     {
-        // Labels missing, not a list, or in a shape we don't know: never dialed.
+        // CINC leaves `labels` out when a lead has none (captured): dialable.
         $noLabels = $this->lead();
         unset($noLabels['labels']);
-        $this->assertSame(['skip' => 'dnc_unknown'], cinc_normalize_lead($noLabels));
+        $this->assertArrayHasKey('ok', cinc_normalize_lead($noLabels));
+        // Present but not a list, or in a shape we don't know: never dialed.
         $this->assertSame(['skip' => 'dnc_unknown'], cinc_normalize_lead($this->lead(['labels' => 'DO NOT CALL'])));
         $this->assertSame(['skip' => 'dnc_unknown'], cinc_normalize_lead($this->lead(['labels' => [['id' => 'L1', 'title' => 'DO NOT CALL']]])));
         // Plain string labels are understood.
