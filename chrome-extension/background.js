@@ -596,7 +596,13 @@ async function registerSessionForTab(tabId, sessionToken, tempCode, backendBase)
 const CLIENT_ID_ROTATED_KEY = "pb_client_id_rotated_v1";
 const CLIENT_ID_PENDING_KEY = "pb_client_id_pending";
 const CLIENT_ID_NEXT_TRY_KEY = "pb_client_id_rotation_next_try";
+// The other backend (dev/prod toggle shares one id): {url, old, new, next_try}
+const CLIENT_ID_OTHER_KEY = "pb_client_id_rotation_other";
+// Set when a rotation hit a conflict (someone else held the old id); the popup
+// tells the user to reconnect and regenerate their PhoneBurner PAT.
+const CLIENT_ID_CONFLICT_KEY = "pb_client_id_conflict_at";
 const CLIENT_ID_RETRY_MS = 10 * 60 * 1000;
+const CLIENT_ID_RETRY_SOON_MS = 60 * 1000;
 
 let clientIdInFlight = null;
 
@@ -617,6 +623,7 @@ async function resolveClientId() {
     CLIENT_ID_ROTATED_KEY,
     CLIENT_ID_PENDING_KEY,
     CLIENT_ID_NEXT_TRY_KEY,
+    CLIENT_ID_OTHER_KEY,
   ]);
   const current = res.pb_unified_client_id;
 
@@ -629,10 +636,28 @@ async function resolveClientId() {
     });
     return id;
   }
-  if (res[CLIENT_ID_ROTATED_KEY]) return current;
+  if (res[CLIENT_ID_ROTATED_KEY]) {
+    const other = res[CLIENT_ID_OTHER_KEY];
+    if (other && (other.next_try || 0) <= Date.now()) rotateOtherBackend(other); // not awaited
+    return current;
+  }
   if ((res[CLIENT_ID_NEXT_TRY_KEY] || 0) > Date.now()) return current;
 
   return rotateClientId(current, res[CLIENT_ID_PENDING_KEY]);
+}
+
+async function postRotation(baseUrl, oldId, newId) {
+  try {
+    const r = await fetch(`${baseUrl}/api/core/rotate_client_id.php`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_id: oldId, new_client_id: newId }),
+    });
+    const json = await r.json().catch(() => ({}));
+    return { http: r.status, json, code: json?.error?.code || "" };
+  } catch (e) {
+    return { http: 0, json: {}, code: "" };
+  }
 }
 
 async function rotateClientId(oldId, pendingId) {
@@ -640,59 +665,58 @@ async function rotateClientId(oldId, pendingId) {
   await chrome.storage.local.set({ [CLIENT_ID_PENDING_KEY]: newId });
   await envReady.catch(() => {});
 
-  const post = async (baseUrl) => {
-    try {
-      const r = await fetch(`${baseUrl}/api/core/rotate_client_id.php`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client_id: oldId, new_client_id: newId }),
-      });
-      const json = await r.json().catch(() => ({}));
-      return { http: r.status, json };
-    } catch (e) {
-      return { http: 0, json: {} };
-    }
-  };
-
   const primary = BASE_URL;
-  const { http, json } = await post(primary);
-  const code = json?.error?.code || "";
+  const { http, json, code } = await postRotation(primary, oldId, newId);
 
-  const adopt = async () => {
+  const adopt = async (extra = {}) => {
+    const other = Object.values(BASE_URLS).find((u) => u !== primary);
     await chrome.storage.local.set({
       pb_unified_client_id: newId,
       [CLIENT_ID_ROTATED_KEY]: true,
+      ...(other ? { [CLIENT_ID_OTHER_KEY]: { url: other, old: oldId, new: newId, next_try: 0 } } : {}),
+      ...extra,
     });
     await chrome.storage.local.remove([CLIENT_ID_PENDING_KEY, CLIENT_ID_NEXT_TRY_KEY]);
-    // Same pair on the other backend (dev/prod toggle shares one id). Best
-    // effort: if it fails, a dev tester reconnects on that backend once.
-    const other = Object.values(BASE_URLS).find((u) => u !== primary);
-    if (other) post(other);
+    if (other) rotateOtherBackend({ url: other, old: oldId, new: newId }); // not awaited
     return newId;
   };
 
   if (json?.ok) return adopt();
   if (code === "client_id_conflict") {
-    // The old id was already moved to a different id (not by us). Its tokens
-    // aren't ours to recover; start clean on the new id and reconnect.
+    // Someone else rotated the old id first. The server wiped what that moved,
+    // so nobody keeps the tokens; start clean here and ask the user to reconnect.
     console.warn("client_id rotation conflict; starting on a fresh id");
-    return adopt();
+    return adopt({ [CLIENT_ID_CONFLICT_KEY]: Date.now() });
   }
   if (code === "new_in_use") {
     await chrome.storage.local.remove([CLIENT_ID_PENDING_KEY]);
   }
-  // Network error, rate limit, server error: keep working on the old id and
-  // try again later (old builds never rotate, so the server still accepts it).
+  // Not finished / busy (503): retry soon. Network, rate limit, other errors:
+  // later. Either way keep working on the old id, which the server still
+  // accepts until a rotation completes.
+  const wait = http === 503 ? CLIENT_ID_RETRY_SOON_MS : CLIENT_ID_RETRY_MS;
   console.warn("client_id rotation deferred", http, code);
-  await chrome.storage.local.set({ [CLIENT_ID_NEXT_TRY_KEY]: Date.now() + CLIENT_ID_RETRY_MS });
+  await chrome.storage.local.set({ [CLIENT_ID_NEXT_TRY_KEY]: Date.now() + wait });
   return oldId;
+}
+
+// Same pair on the other backend, retried until it answers. Done when that
+// backend rotated it, had nothing for the old id, or reports a conflict.
+async function rotateOtherBackend(other) {
+  const { http, json, code } = await postRotation(other.url, other.old, other.new);
+  if (json?.ok || ["client_id_conflict", "new_in_use", "bad_request"].includes(code)) {
+    await chrome.storage.local.remove([CLIENT_ID_OTHER_KEY]);
+    return;
+  }
+  const wait = http === 503 ? CLIENT_ID_RETRY_SOON_MS : CLIENT_ID_RETRY_MS;
+  await chrome.storage.local.set({ [CLIENT_ID_OTHER_KEY]: { ...other, next_try: Date.now() + wait } });
 }
 
 // -------------------------
 // API helper (unified)
 // -------------------------
 
-async function api(path, body = {}, baseUrl = BASE_URL) {
+async function api(path, body = {}, baseUrl = BASE_URL, rotationRetried = false) {
   const client_id = await getClientId();
   const payload = { client_id, ...(body || {}) };
 
@@ -717,6 +741,13 @@ async function api(path, body = {}, baseUrl = BASE_URL) {
   }
 
   const json = await res.json().catch(() => ({}));
+  // The server finished a rotation whose answer never reached us: finish it
+  // here (same pending pair, server says "already") and retry once.
+  if (json?.error?.code === "client_id_retired" && !rotationRetried) {
+    await chrome.storage.local.remove([CLIENT_ID_NEXT_TRY_KEY]);
+    const next = await getClientId();
+    if (next !== client_id) return api(path, body, baseUrl, true);
+  }
   return json;
 }
 

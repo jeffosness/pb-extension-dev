@@ -47,6 +47,10 @@ header('Referrer-Policy: strict-origin-when-cross-origin');
 $token = '';
 $testToken = cfg()['SOFTPHONE_TEST_TOKEN'] ?? '';
 $client_id = $code !== '' ? temp_code_retrieve_and_delete($code) : null; // consume the code regardless
+// A code minted for an id that has since been rotated away gets no token.
+if ($client_id && client_id_retired((string)$client_id)) {
+    $client_id = null;
+}
 // The test token still needs a valid code: without one, anyone loading this
 // page on an env that sets it would be handed that token.
 if ($client_id && $testToken !== '') {

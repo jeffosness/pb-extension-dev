@@ -39,9 +39,16 @@ switch ($status) {
     case 'already':
         api_ok(['status' => $status, 'moved' => $result['moved'] ?? []]);
         break;
+    case 'incomplete':
+    case 'busy':
+        // The old id still works (not retired yet); the extension retries soon.
+        api_error('Rotation not finished, retry shortly', 'rotation_incomplete', 503);
+        break;
     case 'conflict':
-        // The old id was already rotated to a different id. This browser can't
-        // recover those tokens; the extension starts fresh on its new id.
+        // The old id was already rotated to a different id: one of the two
+        // callers held a copy it shouldn't have. rotate_client_id() wiped what
+        // that rotation moved; the extension starts fresh and the user reconnects.
+        // Should never happen for a real user, so it's worth an alert.
         api_error('This client_id was already rotated', 'client_id_conflict', 409);
         break;
     case 'new_in_use':

@@ -108,7 +108,15 @@ final class ClientIdRotationTest extends TestCase
         $this->assertSame('rotated', rotate_client_id($old, $new)['status']);
         $this->assertSame('already', rotate_client_id($old, $new)['status']);
         $this->assertSame('conflict', rotate_client_id($old, $this->uuid())['status']);
-        $this->assertSame('pat', load_pb_token($new), 'a conflicting attempt moves nothing');
+        // Someone else held the old id: what it moved to is wiped, so neither
+        // caller keeps the tokens.
+        $this->assertNull(load_pb_token($new), 'conflict wipes the rotated tokens');
+        $this->assertTrue(client_id_retired($old));
+
+        // Only once: a later conflict can't keep wiping a reconnected user.
+        save_pb_token($new, 'reconnected');
+        $this->assertSame('conflict', rotate_client_id($old, $this->uuid())['status']);
+        $this->assertSame('reconnected', load_pb_token($new));
     }
 
     #[Test]
@@ -126,6 +134,7 @@ final class ClientIdRotationTest extends TestCase
         // A retired id can't be reused as a target either.
         $a = $this->uuid();
         $b = $this->uuid();
+        save_pb_token($a, 'pat');
         rotate_client_id($a, $b);
         $this->assertSame('new_in_use', rotate_client_id($this->uuid(), $a)['status']);
     }
@@ -172,7 +181,8 @@ final class ClientIdRotationTest extends TestCase
         $new = $this->uuid();
         save_pb_token($old, 'pat');
         // Forward record only (the state mid-rotation, before files move).
-        atomic_write_json(client_id_forward_path($old), ['to' => $new, 'rotated_at' => date('c')]);
+        atomic_write_json(client_id_forward_path($old), ['to' => $new, 'rotated_at' => date('c'), 'complete' => false]);
+        $this->assertFalse(client_id_retired($old), 'old id still authenticates until the move finishes');
         // (The extension only switches to $new after the server answers, i.e.
         // after the files moved, so nothing reads by $new mid-rotation.)
         $this->assertSame('pat', load_pb_token($old));
@@ -210,13 +220,70 @@ final class ClientIdRotationTest extends TestCase
     }
 
     #[Test]
-    public function an_id_with_nothing_stored_still_rotates(): void
+    public function an_id_with_nothing_stored_writes_no_record(): void
     {
         $old = $this->uuid();
         $new = $this->uuid();
         $r = rotate_client_id($old, $new);
         $this->assertSame('rotated', $r['status']);
         $this->assertSame([], $r['moved']);
+        $this->assertFileDoesNotExist(client_id_forward_path($old), 'no junk records for empty ids');
+    }
+
+    #[Test]
+    public function an_interrupted_rotation_is_finished_by_the_retry(): void
+    {
+        $old = $this->uuid();
+        $new = $this->uuid();
+        save_pb_token($old, 'pat');
+        atomic_write_json(client_id_forward_path($old), ['to' => $new, 'rotated_at' => date('c'), 'complete' => false]);
+
+        $r = rotate_client_id($old, $new);
+        $this->assertSame('rotated', $r['status']);
+        $this->assertSame(['pb'], $r['moved']);
+        $this->assertFileExists(client_token_path_raw('pb', $new));
         $this->assertTrue(client_id_retired($old));
+        $this->assertSame('already', rotate_client_id($old, $new)['status']);
+    }
+
+    #[Test]
+    public function the_old_id_stops_resolving_after_the_grace_period(): void
+    {
+        $old = $this->uuid();
+        $new = $this->uuid();
+        save_pb_token($new, 'pat');
+        atomic_write_json(client_id_forward_path($old), [
+            'to' => $new, 'complete' => true,
+            'rotated_at' => date('c', time() - CLIENT_ID_FOLLOW_GRACE - 3600),
+        ]);
+        $this->assertNull(load_pb_token($old), 'a stale session token no longer reaches the new tokens');
+        $this->assertTrue(client_id_retired($old), 'still refused at the API');
+        $this->assertSame('pat', load_pb_token($new));
+    }
+
+    #[Test]
+    public function an_oauth_state_minted_before_rotation_is_refused(): void
+    {
+        $old = $this->uuid();
+        $new = $this->uuid();
+        save_pb_token($old, 'pat');
+        $state = oauth_state_create($old, 'hubspot');
+        rotate_client_id($old, $new);
+        $this->assertNull(oauth_state_consume($state, 'hubspot'));
+    }
+
+    #[Test]
+    public function a_late_write_under_the_old_id_is_folded_in(): void
+    {
+        $old = $this->uuid();
+        $new = $this->uuid();
+        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r1']);
+        rotate_client_id($old, $new);
+        touch(client_token_path_raw('agencyzoom', $new), time() - 60);
+        // A refresh that resolved its path before the forward existed lands late.
+        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r2']);
+        $this->assertSame('r2', load_agencyzoom_tokens($old)['refresh_token']);
+        $this->assertFileDoesNotExist(client_token_path_raw('agencyzoom', $old));
+        $this->assertSame('r2', load_agencyzoom_tokens($new)['refresh_token']);
     }
 }

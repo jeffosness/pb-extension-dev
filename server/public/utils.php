@@ -221,6 +221,9 @@ function oauth_state_consume(string $state, string $provider): ?string {
 
     $client_id = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($data['client_id'] ?? ''));
     if ($client_id === '' || strlen($client_id) > 128) return null;
+    // Started before this browser rotated its client_id: the old id may be a
+    // leaked copy, so its connect can't land on the new id. The user retries.
+    if (client_id_retired($client_id)) return null;
     return $client_id;
 }
 
@@ -328,14 +331,18 @@ function tokens_base_dir(): string
 //   - API endpoints refuse a retired id (get_client_id_or_fail), so a copy of
 //     the old id is useless from then on.
 //   - Internal code that still holds the old id (session files, transcript
-//     targets and retries, AgencyZoom queue items, click-to-call intents, OAuth
-//     states minted before the rotation) keeps working: every *_token_path()
-//     follows the forward record to the new id, for reads AND writes.
-// Forward records live in TOKENS_DIR/rotated/<old>.json and are kept forever
-// (tiny, and "retired" has to stay true).
+//     targets and retries, AgencyZoom queue items, click-to-call intents) keeps
+//     working for CLIENT_ID_FOLLOW_GRACE: every *_token_path() follows the
+//     forward record to the new id, for reads AND writes. After the grace the
+//     old id resolves to nothing, so a leaked session token can't ride it.
+//   - OAuth states and softphone codes minted for the old id are refused.
+//   - A second, DIFFERENT rotation of the same old id means someone else held
+//     it: the tokens it moved to are wiped (once) so nobody keeps them.
+// Forward records live in TOKENS_DIR/rotated/<old>.json and are kept forever.
 // -------------------------------------------------------------------------
 
 const CLIENT_ID_TOKEN_PROVIDERS = ['pb', 'hubspot', 'close', 'apollo', 'forth', 'leapcrm', 'agencyzoom'];
+const CLIENT_ID_FOLLOW_GRACE = 8 * 86400; // longest-lived holder: session files (7 days)
 
 function client_id_forward_path(string $client_id): ?string
 {
@@ -344,29 +351,39 @@ function client_id_forward_path(string $client_id): ?string
     return tokens_base_dir() . '/rotated/' . $id . '.json';
 }
 
-/** The id this one was rotated to, or null if it was never rotated. */
-function client_id_forward_target(string $client_id): ?string
+/** The forward record for $client_id, or null if it was never rotated. */
+function client_id_forward_record(string $client_id): ?array
 {
     $path = client_id_forward_path($client_id);
     if ($path === null || !is_file($path)) return null;
     $data = json_decode((string)@file_get_contents($path), true);
-    $to = is_array($data) ? normalize_client_id($data['to'] ?? null) : null;
-    return ($to !== null && $to !== $client_id) ? $to : null;
+    if (!is_array($data)) return null;
+    $to = normalize_client_id($data['to'] ?? null);
+    if ($to === null || $to === $client_id) return null;
+    $data['to'] = $to;
+    return $data;
 }
 
+/** True once a rotation finished (or was contested): API calls must refuse it. */
 function client_id_retired(string $client_id): bool
 {
-    return client_id_forward_target($client_id) !== null;
+    $rec = client_id_forward_record($client_id);
+    return $rec !== null && (!empty($rec['complete']) || !empty($rec['contested']));
 }
 
-/** Follow forward records (at most 5 hops) to the id that holds the data now. */
+/**
+ * Follow forward records (at most 5 hops, each within the grace period) to the
+ * id that holds the data now.
+ */
 function client_id_current(string $client_id): string
 {
     $id = $client_id;
     for ($i = 0; $i < 5; $i++) {
-        $next = client_id_forward_target($id);
-        if ($next === null) break;
-        $id = $next;
+        $rec = client_id_forward_record($id);
+        if ($rec === null || !empty($rec['contested'])) break;
+        $at = strtotime((string)($rec['rotated_at'] ?? '')) ?: 0;
+        if (time() - $at > CLIENT_ID_FOLLOW_GRACE) break;
+        $id = $rec['to'];
     }
     return $id;
 }
@@ -382,23 +399,28 @@ function client_token_path_raw(string $provider, string $client_id): string
 /**
  * Token file for $client_id, following a rotation. While a rotation is moving
  * files, the old file is still returned if the new one isn't there yet, so a
- * read never comes back empty mid-move.
+ * read never comes back empty mid-move. A file that turns up under the old id
+ * after the move (a refresh that resolved its path just before the forward
+ * record existed) is folded in here, newer wins.
  */
 function client_token_path(string $provider, string $client_id): string
 {
     $current = client_id_current($client_id);
     $path = client_token_path_raw($provider, $current);
-    if ($current !== $client_id && !is_file($path)) {
+    if ($current !== $client_id) {
         $old = client_token_path_raw($provider, $client_id);
-        if (is_file($old)) return $old;
+        if (is_file($old)) {
+            if (!is_file($path)) return $old;
+            client_id_move_token_file($provider, $client_id, $current);
+        }
     }
     return $path;
 }
 
 /**
- * Move one provider's token file from $old to $new. If both exist (a refresh
- * landed on one side mid-rotation), the newer file wins. Returns true when a
- * file ended up at $new.
+ * Move one provider's token file from $old to $new. If both exist, the newer
+ * file wins (a tie keeps the old one: it can only be there because a write
+ * landed after the move). Returns true when a file ended up at $new.
  */
 function client_id_move_token_file(string $provider, string $old, string $new): bool
 {
@@ -416,110 +438,164 @@ function client_id_move_token_file(string $provider, string $old, string $new): 
     return true;
 }
 
+/** Open and exclusively lock "<token file>.lock" for each id; returns the handles. */
+function client_id_lock_files(string $provider, array $ids): array
+{
+    $handles = [];
+    foreach ($ids as $id) {
+        $old = umask(0077);
+        $fh = @fopen(client_token_path_raw($provider, $id) . '.lock', 'c');
+        umask($old);
+        if ($fh !== false && flock($fh, LOCK_EX)) $handles[] = $fh;
+        elseif ($fh !== false) fclose($fh);
+    }
+    return $handles;
+}
+
+/** Move every token file and link the member. Returns the failed providers. */
+function client_id_finish_rotation(string $old, string $new, array &$moved): array
+{
+    $failed = [];
+    foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
+        if (!is_file(client_token_path_raw($prov, $old))) continue;
+        // AgencyZoom refresh tokens are single-use and every refresh holds a
+        // lock named after the token file (az_with_token_lock). Hold it under
+        // BOTH names so a refresh in flight finishes before the file moves.
+        $azLocks = $prov === 'agencyzoom' ? client_id_lock_files('agencyzoom', [$old, $new]) : [];
+        $ok = client_id_move_token_file($prov, $old, $new);
+        foreach ($azLocks as $fh) { flock($fh, LOCK_UN); fclose($fh); }
+        if ($ok) {
+            $moved[] = $prov;
+            // Own event names, not write/delete: a release day of rotations
+            // must not trip the dashboard's delete-spike anomaly.
+            audit_token_event('rotate_from', $prov, $old, 'ok');
+            audit_token_event('rotate_to', $prov, $new, 'ok');
+        } else {
+            $failed[] = $prov;
+        }
+    }
+
+    $idx = load_client_index();
+    $memberUserId = isset($idx[$old]) && $idx[$old] !== '' ? (string)$idx[$old] : resolve_member_user_id_for_client($old);
+    if ($memberUserId) {
+        $settings = load_user_settings($memberUserId);
+        if (is_array($settings)) {
+            $ids = is_array($settings['client_ids'] ?? null) ? $settings['client_ids'] : [];
+            if (!in_array($new, $ids, true)) {
+                $ids[] = $new;
+                $settings['client_ids'] = array_values($ids);
+                $settings['updated_at'] = date('c');
+                save_user_settings($memberUserId, $settings);
+            }
+        }
+        update_client_index($new, $memberUserId);
+    }
+    return $failed;
+}
+
 /**
  * Rotate $old to $new. $new is generated by the extension (crypto.randomUUID)
  * so a retried request is idempotent without the server ever revealing a new
  * id to someone who only holds the old one.
  *
- * Returns ['status' => 'rotated'|'already'|'conflict'|'new_in_use'|'invalid'|'error',
- *          'moved' => [provider, ...]]
+ * Returns ['status' => 'rotated'|'already'|'incomplete'|'conflict'|'new_in_use'|'invalid'|'busy'|'error',
+ *          'moved' => [provider, ...], 'failed' => [provider, ...]]
  */
 function rotate_client_id(string $old, string $new): array
 {
     $old = normalize_client_id($old) ?? '';
-    $newNorm = normalize_client_id($new) ?? '';
-    if ($old === '' || $newNorm !== $new
+    if ($old === ''
         || !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $new)
         || $old === $new) {
-        return ['status' => 'invalid', 'moved' => []];
+        return ['status' => 'invalid', 'moved' => [], 'failed' => []];
     }
 
     $dir = tokens_base_dir() . '/rotated';
     ensure_dir_secure($dir);
     $lock = @fopen($dir . '/.lock', 'c');
-    if ($lock === false || !flock($lock, LOCK_EX)) {
-        if ($lock) fclose($lock);
-        return ['status' => 'error', 'moved' => []];
+    if ($lock === false) return ['status' => 'error', 'moved' => [], 'failed' => []];
+    // Never queue a worker behind a flood: give up after ~3 s.
+    $locked = false;
+    for ($i = 0; $i < 30 && !($locked = flock($lock, LOCK_EX | LOCK_NB)); $i++) usleep(100000);
+    if (!$locked) {
+        fclose($lock);
+        return ['status' => 'busy', 'moved' => [], 'failed' => []];
     }
 
     try {
-        $existing = client_id_forward_target($old);
-        if ($existing !== null) {
-            return ['status' => $existing === $new ? 'already' : 'conflict', 'moved' => []];
+        $rec = client_id_forward_record($old);
+        if ($rec !== null) {
+            if ($rec['to'] === $new && empty($rec['contested'])) {
+                if (!empty($rec['complete'])) return ['status' => 'already', 'moved' => [], 'failed' => []];
+                // An earlier attempt stopped partway: finish it.
+                $moved = [];
+                $failed = client_id_finish_rotation($old, $new, $moved);
+                if ($failed) return ['status' => 'incomplete', 'moved' => $moved, 'failed' => $failed];
+                atomic_write_json(client_id_forward_path($old), array_merge($rec, ['complete' => true, 'completed_at' => date('c')]));
+                return ['status' => 'rotated', 'moved' => $moved, 'failed' => []];
+            }
+            // Two different rotations of one old id: one caller held a copy it
+            // shouldn't have, and we can't tell which. Wipe what it moved to
+            // (once), so neither side keeps the tokens; the real user reconnects.
+            if (empty($rec['contested'])) {
+                $target = client_id_current($rec['to']);
+                foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
+                    $f = client_token_path_raw($prov, $target);
+                    if (is_file($f)) {
+                        @unlink($f);
+                        audit_token_event('rotate_wipe', $prov, $target, 'ok');
+                    }
+                }
+                $rec['contested'] = true;
+                $rec['contested_at'] = date('c');
+                atomic_write_json(client_id_forward_path($old), $rec);
+            }
+            return ['status' => 'conflict', 'moved' => [], 'failed' => []];
         }
+
         // The new id must be unused: no forward record, no tokens, no profile link.
-        if (client_id_forward_target($new) !== null || isset(load_client_index()[$new])) {
-            return ['status' => 'new_in_use', 'moved' => []];
+        $idx = load_client_index();
+        if (client_id_forward_record($new) !== null || isset($idx[$new])) {
+            return ['status' => 'new_in_use', 'moved' => [], 'failed' => []];
         }
+        $hasData = isset($idx[$old]);
         foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
             if (is_file(client_token_path_raw($prov, $new))) {
-                return ['status' => 'new_in_use', 'moved' => []];
+                return ['status' => 'new_in_use', 'moved' => [], 'failed' => []];
             }
+            $hasData = $hasData || is_file(client_token_path_raw($prov, $old));
         }
+        // Nothing stored for the old id: nothing to protect, and no forward
+        // record (an unauthenticated caller can't fill rotated/ with junk).
+        if (!$hasData) return ['status' => 'rotated', 'moved' => [], 'failed' => []];
 
-        $memberUserId = resolve_member_user_id_for_client($old);
+        // 1) Forward record first (not yet complete, so the old id still
+        //    authenticates until every file has moved): from here every
+        //    *_token_path() write for the old id lands on the new one.
+        $rec = ['to' => $new, 'rotated_at' => date('c'), 'complete' => false];
+        atomic_write_json(client_id_forward_path($old), $rec);
 
-        // 1) Retire first: from here every *_token_path() write for the old id
-        //    lands on the new one, and reads fall back to the old file until moved.
-        atomic_write_json(client_id_forward_path($old), [
-            'to'         => $new,
-            'rotated_at' => date('c'),
-        ]);
-
-        // 2) Move the token files.
+        // 2) Move the files and link the member; 3) a second pass for a write
+        //    that resolved the old path just before step 1.
         $moved = [];
-        $failed = [];
-        foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
-            $had = is_file(client_token_path_raw($prov, $old));
-            if (!$had) continue;
-            if (client_id_move_token_file($prov, $old, $new)) {
-                $moved[] = $prov;
-                // Own event names, not write/delete: a release day of rotations
-                // must not trip the dashboard's delete-spike anomaly.
-                audit_token_event('rotate_from', $prov, $old, 'ok');
-                audit_token_event('rotate_to', $prov, $new, 'ok');
-            } else {
-                $failed[] = $prov;
-            }
-        }
+        $failed = client_id_finish_rotation($old, $new, $moved);
+        $again = [];
+        $failed = array_values(array_unique(array_merge($failed, client_id_finish_rotation($old, $new, $again))));
+        $moved = array_values(array_unique(array_merge($moved, $again)));
+        $failed = array_values(array_filter($failed, fn($p) => is_file(client_token_path_raw($p, $old))));
 
-        // 3) Link the new id to the PhoneBurner member (profile list + index).
-        if ($memberUserId) {
-            $settings = load_user_settings($memberUserId);
-            if (is_array($settings)) {
-                $ids = is_array($settings['client_ids'] ?? null) ? $settings['client_ids'] : [];
-                if (!in_array($new, $ids, true)) $ids[] = $new;
-                $settings['client_ids'] = array_values($ids);
-                $settings['updated_at'] = date('c');
-                save_user_settings($memberUserId, $settings);
-            }
-            update_client_index($new, $memberUserId);
-        }
+        if ($failed) return ['status' => 'incomplete', 'moved' => $moved, 'failed' => $failed];
 
-        // 4) Second pass: a request that resolved the old path just before the
-        //    forward record existed may have written there since.
-        foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
-            if (is_file(client_token_path_raw($prov, $old))) {
-                if (client_id_move_token_file($prov, $old, $new)) {
-                    if (!in_array($prov, $moved, true)) $moved[] = $prov;
-                    $failed = array_values(array_diff($failed, [$prov]));
-                } elseif (!in_array($prov, $failed, true)) {
-                    $failed[] = $prov;
-                }
-            }
-        }
-
-        // A failed move is still readable: client_token_path() falls back to
-        // the old file. Report it so support can see it; the rotation stands.
-        return ['status' => 'rotated', 'moved' => $moved, 'failed' => $failed];
+        // 4) Retire the old id.
+        atomic_write_json(client_id_forward_path($old), array_merge($rec, ['complete' => true, 'completed_at' => date('c')]));
+        return ['status' => 'rotated', 'moved' => $moved, 'failed' => []];
     } catch (\Throwable $e) {
-        return ['status' => 'error', 'moved' => [], 'error' => get_class($e)];
+        return ['status' => 'error', 'moved' => [], 'failed' => [], 'error' => get_class($e)];
     } finally {
         flock($lock, LOCK_UN);
         fclose($lock);
     }
 }
-
 
 /**
  * PB token file path.

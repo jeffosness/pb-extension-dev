@@ -214,7 +214,9 @@ function az_lookup_assignee_id(string $jwt, ?int $userId): ?int {
  * never spend the same single-use refresh token.
  */
 function az_with_token_lock(string $client_id, callable $fn) {
-  $path = agencyzoom_token_path($client_id) . '.lock';
+  // Keyed on the CURRENT id (not the token file's path, which moves during a
+  // client_id rotation) so old-id and new-id callers share one lock.
+  $path = client_token_path_raw('agencyzoom', client_id_current($client_id)) . '.lock';
   $old  = umask(0077);
   $fh   = @fopen($path, 'c');
   umask($old);
@@ -555,7 +557,8 @@ function az_task_doc_save(string $key, array $doc): bool {
  * 7-day sweep removes it too.
  */
 function az_with_lead_lock(string $client_id, string $leadId, callable $fn) {
-  $name = 'lock_azl' . substr(hash('sha256', 'agencyzoom|' . $client_id . '|' . $leadId), 0, 40) . '.json';
+  // Current id, so an old-id retry and a new-id call on one lead still serialize.
+  $name = 'lock_azl' . substr(hash('sha256', 'agencyzoom|' . client_id_current($client_id) . '|' . $leadId), 0, 40) . '.json';
   $path = safe_file_path(transcripts_dir(), $name);
   $fh = $path === null ? false : @fopen($path, 'c');
   if ($fh === false) return $fn();

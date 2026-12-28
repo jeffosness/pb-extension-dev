@@ -352,6 +352,21 @@ function compareVersions(a, b) {
  * Check if this is a first install or version upgrade, and show
  * the appropriate modal (welcome or what's-new).
  */
+// Set by background.js rotateClientId() when this browser's security update
+// found its old connection already moved by someone else. Shown once.
+async function checkClientIdConflict() {
+  const key = "pb_client_id_conflict_at";
+  const res = await chrome.storage.local.get([key]).catch(() => ({}));
+  if (!res[key]) return;
+  await chrome.storage.local.remove([key]);
+  await showAlert(
+    "For your security, this browser's PhoneBurner and CRM connections were reset. " +
+      "Please reconnect them in Settings. Before you do, create a new PhoneBurner " +
+      "Personal Access Token and delete the old one.",
+    "Please reconnect",
+  );
+}
+
 async function checkChangelog() {
   const manifest = chrome.runtime.getManifest();
   const currentVersion = manifest.version;
@@ -3376,6 +3391,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // 0. Show welcome or what's-new modal (first install or version upgrade)
   await checkChangelog();
+  await checkClientIdConflict();
 
   // 1. Get CRM context from background (includes pageType, recordId, portalId)
   const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
