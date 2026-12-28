@@ -30,8 +30,8 @@ if (!is_array($session_state)) {
     api_error('Invalid session data', 'server_error', 500);
 }
 
-// Verify ownership
-if (($session_state['client_id'] ?? null) !== $client_id) {
+// Verify ownership (follows a client_id rotation, see refresh_sse_code.php)
+if (client_id_current((string)($session_state['client_id'] ?? '')) !== $client_id) {
     api_error('Unauthorized', 'forbidden', 403);
 }
 

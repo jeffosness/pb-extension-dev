@@ -587,22 +587,105 @@ async function registerSessionForTab(tabId, sessionToken, tempCode, backendBase)
 // client_id management
 // -------------------------
 
-async function getClientId() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(["pb_unified_client_id"], (res) => {
-      if (res.pb_unified_client_id) {
-        resolve(res.pb_unified_client_id);
-      } else {
-        const id =
-          typeof crypto !== "undefined" && crypto.randomUUID
-            ? crypto.randomUUID()
-            : String(Date.now());
-        chrome.storage.local.set({ pb_unified_client_id: id }, () =>
-          resolve(id),
-        );
-      }
+// One-time rotation (security sweep 2026-12-28): ids issued before v0.9.3 were
+// sent to PhoneBurner inside dial sessions, so each install moves to a fresh
+// id once. The server (api/core/rotate_client_id.php) moves the stored tokens
+// and retires the old id; the user reconnects nothing. The new id is generated
+// here and saved as pending BEFORE the request, so a lost response retries the
+// same pair and the server answers "already".
+const CLIENT_ID_ROTATED_KEY = "pb_client_id_rotated_v1";
+const CLIENT_ID_PENDING_KEY = "pb_client_id_pending";
+const CLIENT_ID_NEXT_TRY_KEY = "pb_client_id_rotation_next_try";
+const CLIENT_ID_RETRY_MS = 10 * 60 * 1000;
+
+let clientIdInFlight = null;
+
+// Every caller shares one lookup, so no request goes out with the old id while
+// a rotation is running.
+function getClientId() {
+  if (!clientIdInFlight) {
+    clientIdInFlight = resolveClientId().finally(() => {
+      clientIdInFlight = null;
     });
-  });
+  }
+  return clientIdInFlight;
+}
+
+async function resolveClientId() {
+  const res = await chrome.storage.local.get([
+    "pb_unified_client_id",
+    CLIENT_ID_ROTATED_KEY,
+    CLIENT_ID_PENDING_KEY,
+    CLIENT_ID_NEXT_TRY_KEY,
+  ]);
+  const current = res.pb_unified_client_id;
+
+  if (!current) {
+    // Fresh install: a new id never went anywhere, so nothing to rotate.
+    const id = crypto.randomUUID();
+    await chrome.storage.local.set({
+      pb_unified_client_id: id,
+      [CLIENT_ID_ROTATED_KEY]: true,
+    });
+    return id;
+  }
+  if (res[CLIENT_ID_ROTATED_KEY]) return current;
+  if ((res[CLIENT_ID_NEXT_TRY_KEY] || 0) > Date.now()) return current;
+
+  return rotateClientId(current, res[CLIENT_ID_PENDING_KEY]);
+}
+
+async function rotateClientId(oldId, pendingId) {
+  const newId = pendingId || crypto.randomUUID();
+  await chrome.storage.local.set({ [CLIENT_ID_PENDING_KEY]: newId });
+  await envReady.catch(() => {});
+
+  const post = async (baseUrl) => {
+    try {
+      const r = await fetch(`${baseUrl}/api/core/rotate_client_id.php`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: oldId, new_client_id: newId }),
+      });
+      const json = await r.json().catch(() => ({}));
+      return { http: r.status, json };
+    } catch (e) {
+      return { http: 0, json: {} };
+    }
+  };
+
+  const primary = BASE_URL;
+  const { http, json } = await post(primary);
+  const code = json?.error?.code || "";
+
+  const adopt = async () => {
+    await chrome.storage.local.set({
+      pb_unified_client_id: newId,
+      [CLIENT_ID_ROTATED_KEY]: true,
+    });
+    await chrome.storage.local.remove([CLIENT_ID_PENDING_KEY, CLIENT_ID_NEXT_TRY_KEY]);
+    // Same pair on the other backend (dev/prod toggle shares one id). Best
+    // effort: if it fails, a dev tester reconnects on that backend once.
+    const other = Object.values(BASE_URLS).find((u) => u !== primary);
+    if (other) post(other);
+    return newId;
+  };
+
+  if (json?.ok) return adopt();
+  if (code === "client_id_conflict") {
+    // The old id was already moved to a different id (not by us). Its tokens
+    // aren't ours to recover; start clean on the new id and reconnect.
+    console.warn("client_id rotation conflict; starting on a fresh id");
+    return adopt();
+  }
+  if (code === "new_in_use") {
+    await chrome.storage.local.remove([CLIENT_ID_PENDING_KEY]);
+  }
+  // Network error, rate limit, server error: keep working on the old id and
+  // try again later (old builds never rotate, so the server still accepts it).
+  console.warn("client_id rotation deferred", http, code);
+  await chrome.storage.local.set({ [CLIENT_ID_NEXT_TRY_KEY]: Date.now() + CLIENT_ID_RETRY_MS });
+  return oldId;
 }
 
 // -------------------------
