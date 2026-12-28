@@ -624,12 +624,15 @@ function rotate_client_id(string $old, string $new): array
             // first moved to, so neither side keeps the tokens. Revoke BEFORE
             // marking contested, and re-check on every conflict, so a failed
             // revoke is retried rather than skipped.
+            // Follow the whole chain from the first target (A->B->C...): every
+            // id on it is revoked, or a second hop would keep the tokens.
             $target = $rec['to'];
-            if ($target !== null && $target !== $old && $target !== $new) {
+            for ($hop = 0; $hop < 5 && $target !== null && $target !== $old && $target !== $new; $hop++) {
                 $trec = client_id_forward_record($target);
-                if ($trec === null || empty($trec['revoked'])) {
-                    client_id_revoke($target, 'contested_rotation');
-                }
+                if ($trec !== null && !empty($trec['revoked'])) break;
+                $next = $trec['to'] ?? null; // read before the revoke overwrites it
+                client_id_revoke($target, 'contested_rotation');
+                $target = $next;
             }
             if (empty($rec['contested'])) {
                 $rec['contested'] = true;

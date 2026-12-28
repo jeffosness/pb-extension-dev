@@ -784,13 +784,18 @@ async function api(path, body = {}, baseUrl = BASE_URL, rotationRetried = false)
       // hold a healthy connection under the revoked id, so move it along too.
       next = crypto.randomUUID();
       const other = Object.values(BASE_URLS).find((u) => u !== baseUrl);
+      // If that backend's earlier migration (A->B) never ran, it still holds
+      // the data under A: migrate A straight to the fresh id instead.
+      const pending = (await chrome.storage.local.get([CLIENT_ID_OTHER_KEY]))[CLIENT_ID_OTHER_KEY];
+      const otherOld = pending && pending.url === other ? pending.old : client_id;
+      const move = other ? { url: other, old: otherOld, new: next, next_try: 0 } : null;
       await chrome.storage.local.set({
         pb_unified_client_id: next,
         [CLIENT_ID_ROTATED_KEY]: true,
         [CLIENT_ID_CONFLICT_KEY]: Date.now(),
-        ...(other ? { [CLIENT_ID_OTHER_KEY]: { url: other, old: client_id, new: next, next_try: 0 } } : {}),
+        ...(move ? { [CLIENT_ID_OTHER_KEY]: move } : {}),
       });
-      if (other) rotateOtherBackend({ url: other, old: client_id, new: next }); // not awaited
+      if (move) rotateOtherBackend(move); // not awaited
     }
     return api(path, body, baseUrl, true);
   }

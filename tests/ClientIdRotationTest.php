@@ -322,4 +322,19 @@ final class ClientIdRotationTest extends TestCase
         $this->assertNull(load_pb_token($first));
     }
 
+    #[Test]
+    public function a_conflict_revokes_every_hop_of_a_chain(): void
+    {
+        $a = $this->uuid();
+        $b = $this->uuid();
+        $c = $this->uuid();
+        save_pb_token($a, 'pat');
+        rotate_client_id($a, $b);               // someone holding a copy of A...
+        rotate_client_id($b, $c);               // ...hops again
+        $this->assertSame('conflict', rotate_client_id($a, $this->uuid())['status']);
+        $this->assertTrue(client_id_retired($b));
+        $this->assertTrue(client_id_retired($c));
+        $this->assertNull(load_pb_token($c));
+    }
+
 }
