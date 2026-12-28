@@ -40,8 +40,6 @@ final class ClientIdRotationTest extends TestCase
             }
             $fwd = client_id_forward_path($id);
             if ($fwd) @unlink($fwd);
-            $rev = client_id_reverse_path($id);
-            if ($rev) @unlink($rev);
             @unlink(client_token_path_raw('agencyzoom', $id) . '.lock');
         }
         $idxPath = client_index_file_path();
@@ -136,19 +134,6 @@ final class ClientIdRotationTest extends TestCase
 
         $this->assertArrayNotHasKey($attacker, load_client_index());
         $this->assertNotContains($attacker, load_user_settings($member)['client_ids']);
-    }
-
-    #[Test]
-    public function a_late_write_is_folded_in_for_new_id_callers_too(): void
-    {
-        $old = $this->uuid();
-        $new = $this->uuid();
-        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r1']);
-        rotate_client_id($old, $new);
-        touch(client_token_path_raw('agencyzoom', $new), time() - 60);
-        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r2']);
-        $this->assertSame('r2', load_agencyzoom_tokens($new)['refresh_token']);
-        $this->assertFileDoesNotExist(client_token_path_raw('agencyzoom', $old));
     }
 
     #[Test]
@@ -305,17 +290,36 @@ final class ClientIdRotationTest extends TestCase
     }
 
     #[Test]
-    public function a_late_write_under_the_old_id_is_folded_in(): void
+    public function a_revoked_id_reads_nothing_and_writes_go_nowhere(): void
     {
         $old = $this->uuid();
-        $new = $this->uuid();
-        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r1']);
-        rotate_client_id($old, $new);
-        touch(client_token_path_raw('agencyzoom', $new), time() - 60);
-        // A refresh that resolved its path before the forward existed lands late.
-        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r2']);
-        $this->assertSame('r2', load_agencyzoom_tokens($old)['refresh_token']);
-        $this->assertFileDoesNotExist(client_token_path_raw('agencyzoom', $old));
-        $this->assertSame('r2', load_agencyzoom_tokens($new)['refresh_token']);
+        $first = $this->uuid();
+        save_pb_token($old, 'pat');
+        rotate_client_id($old, $first);
+        rotate_client_id($old, $this->uuid()); // conflict: $first revoked
+
+        $this->assertNull(load_pb_token($first));
+        save_hs_tokens($first, ['access_token' => 'resurrected']); // a refresh that was in flight
+        $this->assertNull(load_hs_tokens($first), 'a late write under a revoked id is unreadable');
+        $this->assertFileDoesNotExist(client_token_path_raw('hubspot', $first));
     }
+
+    #[Test]
+    public function a_failed_revoke_is_retried_on_the_next_conflict(): void
+    {
+        $old = $this->uuid();
+        $first = $this->uuid();
+        save_pb_token($old, 'pat');
+        rotate_client_id($old, $first);
+        // Simulate: marked contested but the revoke never landed.
+        $rec = json_decode((string)file_get_contents(client_id_forward_path($old)), true);
+        $rec['contested'] = true;
+        atomic_write_json(client_id_forward_path($old), $rec);
+        $this->assertFalse(client_id_retired($first));
+
+        $this->assertSame('conflict', rotate_client_id($old, $this->uuid())['status']);
+        $this->assertTrue(client_id_retired($first));
+        $this->assertNull(load_pb_token($first));
+    }
+
 }

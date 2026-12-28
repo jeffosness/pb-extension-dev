@@ -340,8 +340,7 @@ function tokens_base_dir(): string
 //     it: the id it was first moved to is REVOKED (tokens wiped, member link
 //     removed, API refuses it), so nobody keeps the tokens. The real user
 //     starts fresh and reconnects.
-// Records live in TOKENS_DIR/rotated/: <old>.json (forward or revoked) and
-// from/<new>.json (reverse, to fold in a late write). Kept forever.
+// Records live in TOKENS_DIR/rotated/<id>.json (forward or revoked), kept forever.
 // -------------------------------------------------------------------------
 
 const CLIENT_ID_TOKEN_PROVIDERS = ['pb', 'hubspot', 'close', 'apollo', 'forth', 'leapcrm', 'agencyzoom'];
@@ -352,13 +351,6 @@ function client_id_forward_path(string $client_id): ?string
     $id = normalize_client_id($client_id);
     if ($id === null) return null;
     return tokens_base_dir() . '/rotated/' . $id . '.json';
-}
-
-function client_id_reverse_path(string $client_id): ?string
-{
-    $id = normalize_client_id($client_id);
-    if ($id === null) return null;
-    return tokens_base_dir() . '/rotated/from/' . $id . '.json';
 }
 
 /** The rotation record for $client_id (forward or revoked), or null. */
@@ -404,16 +396,6 @@ function client_id_current(string $client_id): string
     return $id;
 }
 
-/** The id $client_id was rotated FROM, within the grace period, or null. */
-function client_id_rotated_from(string $client_id): ?string
-{
-    $path = client_id_reverse_path($client_id);
-    if ($path === null || !is_file($path)) return null;
-    $data = json_decode((string)@file_get_contents($path), true);
-    if (!is_array($data) || !client_id_record_fresh($data)) return null;
-    return normalize_client_id($data['from'] ?? null);
-}
-
 /** Token file for $client_id under its CURRENT id, with no forward lookup. */
 function client_token_path_raw(string $provider, string $client_id): string
 {
@@ -423,30 +405,25 @@ function client_token_path_raw(string $provider, string $client_id): string
 }
 
 /**
- * Token file for $client_id, following a rotation.
- *  - Old-id callers: while a rotation is moving files, the old file is still
- *    returned if the new one isn't there yet, so a read never comes back
- *    empty mid-move.
- *  - Either side: a file that turns up under the old id after the move (a
- *    write that resolved its path just before the forward record existed) is
- *    folded into the new id, newer wins.
+ * Token file for $client_id, following a rotation. While a rotation is moving
+ * files, an old-id caller still gets the old file if the new one isn't there
+ * yet, so a read never comes back empty mid-move. A REVOKED id gets a fresh,
+ * never-existing path: reads find nothing and a write (a refresh that was in
+ * flight when it was revoked) goes nowhere anyone reads.
  */
 function client_token_path(string $provider, string $client_id): string
 {
+    $rec = client_id_forward_record($client_id);
+    if ($rec !== null && !empty($rec['revoked'])) {
+        $sink = tokens_base_dir() . '/rotated/revoked_writes';
+        ensure_dir_secure($sink);
+        return $sink . '/' . $provider . '-' . bin2hex(random_bytes(8)) . '.json';
+    }
     $current = client_id_current($client_id);
     $path = client_token_path_raw($provider, $current);
-    if ($current !== $client_id) {
+    if ($current !== $client_id && !is_file($path)) {
         $old = client_token_path_raw($provider, $client_id);
-        if (is_file($old)) {
-            if (!is_file($path)) return $old;
-            client_id_move_token_file($provider, $client_id, $current);
-        }
-        return $path;
-    }
-    $from = client_id_rotated_from($client_id);
-    if ($from !== null && client_id_current($from) === $client_id
-        && is_file(client_token_path_raw($provider, $from))) {
-        client_id_move_token_file($provider, $from, $client_id);
+        if (is_file($old)) return $old;
     }
     return $path;
 }
@@ -525,9 +502,16 @@ function client_id_unlink_member(string $client_id): void
 /** Revoke $client_id: wipe its tokens, drop its member link, refuse it at the API. */
 function client_id_revoke(string $client_id, string $why): void
 {
-    atomic_write_json(client_id_forward_path($client_id), [
-        'revoked' => true, 'revoked_at' => date('c'), 'why' => $why,
-    ]);
+    // Record first (from here client_token_path() sends any write nowhere),
+    // under the AgencyZoom lock so a refresh in flight finishes before the wipe.
+    $azLocks = client_id_lock_files('agencyzoom', [$client_id]);
+    try {
+        atomic_write_json(client_id_forward_path($client_id), [
+            'revoked' => true, 'revoked_at' => date('c'), 'why' => $why,
+        ]);
+    } finally {
+        client_id_unlock_files($azLocks);
+    }
     foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
         $f = client_token_path_raw($prov, $client_id);
         if (is_file($f)) {
@@ -613,7 +597,6 @@ function rotate_client_id(string $old, string $new): array
 
     $dir = tokens_base_dir() . '/rotated';
     ensure_dir_secure($dir);
-    ensure_dir_secure($dir . '/from');
     $lock = @fopen($dir . '/.lock', 'c');
     if ($lock === false) return ['status' => 'error', 'moved' => [], 'failed' => []];
     // Never queue a worker behind a flood: give up after ~3 s.
@@ -638,15 +621,20 @@ function rotate_client_id(string $old, string $new): array
             }
             // Two different rotations of one old id: one caller held a copy it
             // shouldn't have, and we can't tell which. Revoke the id it was
-            // first moved to (once), so neither side keeps the tokens.
+            // first moved to, so neither side keeps the tokens. Revoke BEFORE
+            // marking contested, and re-check on every conflict, so a failed
+            // revoke is retried rather than skipped.
+            $target = $rec['to'];
+            if ($target !== null && $target !== $old && $target !== $new) {
+                $trec = client_id_forward_record($target);
+                if ($trec === null || empty($trec['revoked'])) {
+                    client_id_revoke($target, 'contested_rotation');
+                }
+            }
             if (empty($rec['contested'])) {
-                $target = client_id_current($rec['to']);
                 $rec['contested'] = true;
                 $rec['contested_at'] = date('c');
                 atomic_write_json(client_id_forward_path($old), $rec);
-                if ($target !== $old && client_id_forward_record($target) === null) {
-                    client_id_revoke($target, 'contested_rotation');
-                }
             }
             return ['status' => 'conflict', 'moved' => [], 'failed' => []];
         }
@@ -678,7 +666,6 @@ function rotate_client_id(string $old, string $new): array
         // for the old id lands on the new one.
         $rec = ['to' => $new, 'rotated_at' => date('c'), 'complete' => false];
         try {
-            atomic_write_json(client_id_reverse_path($new), ['from' => $old, 'rotated_at' => $rec['rotated_at']]);
             atomic_write_json(client_id_forward_path($old), $rec);
         } catch (\Throwable $e) {
             client_id_unlock_files($azLocks);

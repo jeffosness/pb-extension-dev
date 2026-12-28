@@ -642,8 +642,14 @@ async function resolveClientId() {
       await envReady.catch(() => {});
       if (other.url === BASE_URL) {
         // The user switched to the backend still holding the old id: finish
-        // that rotation before the new id is used there.
-        await rotateOtherBackend(other);
+        // that rotation first. Until it succeeds, keep using the old id THERE
+        // (that backend hasn't retired it), so the user never lands on an
+        // empty new id and reconnects over the pending migration.
+        if ((other.next_try || 0) <= Date.now()) {
+          const done = await rotateOtherBackend(other);
+          if (done) return current;
+        }
+        return other.old;
       } else if ((other.next_try || 0) <= Date.now()) {
         rotateOtherBackend(other); // not awaited
       }
@@ -718,10 +724,11 @@ async function rotateOtherBackend(other) {
     if (code === "client_id_conflict") {
       await chrome.storage.local.set({ [CLIENT_ID_CONFLICT_KEY]: Date.now() });
     }
-    return;
+    return true;
   }
   const wait = http === 503 ? CLIENT_ID_RETRY_SOON_MS : CLIENT_ID_RETRY_MS;
   await chrome.storage.local.set({ [CLIENT_ID_OTHER_KEY]: { ...other, next_try: Date.now() + wait } });
+  return false;
 }
 
 // -------------------------
@@ -761,14 +768,29 @@ async function api(path, body = {}, baseUrl = BASE_URL, rotationRetried = false)
     let next = await getClientId();
     if (next === client_id && !wasRotated) return json; // rotation retry failed; try later
     if (next === client_id) {
+      // On the other backend with its migration still pending, we're using the
+      // old id on purpose; "retired" there means that migration already ran.
+      const other = (await chrome.storage.local.get([CLIENT_ID_OTHER_KEY]))[CLIENT_ID_OTHER_KEY];
+      if (other && other.old === client_id && other.url === baseUrl) {
+        await chrome.storage.local.set({ [CLIENT_ID_OTHER_KEY]: { ...other, next_try: 0 } });
+        next = await getClientId();
+        return next !== client_id ? api(path, body, baseUrl, true) : json;
+      }
+    }
+    if (next === client_id) {
       // Our own, already-rotated id was revoked: someone else rotated the old
       // id too (see rotate_client_id). Start clean and ask the user to reconnect.
+      // The revoke happened on THIS backend only; the other one may still
+      // hold a healthy connection under the revoked id, so move it along too.
       next = crypto.randomUUID();
+      const other = Object.values(BASE_URLS).find((u) => u !== baseUrl);
       await chrome.storage.local.set({
         pb_unified_client_id: next,
         [CLIENT_ID_ROTATED_KEY]: true,
         [CLIENT_ID_CONFLICT_KEY]: Date.now(),
+        ...(other ? { [CLIENT_ID_OTHER_KEY]: { url: other, old: client_id, new: next, next_try: 0 } } : {}),
       });
+      if (other) rotateOtherBackend({ url: other, old: client_id, new: next }); // not awaited
     }
     return api(path, body, baseUrl, true);
   }
