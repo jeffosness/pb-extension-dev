@@ -19,8 +19,11 @@ if (!$session_token) {
 }
 
 // Only act on sessions a launch created (see call_done.php).
-$state = session_token_well_formed($session_token) ? load_session_state($session_token) : null;
-if (!is_array($state)) {
+// Reject only a MISSING file: a file mid-rewrite by a concurrent webhook can
+// read as empty, and that case keeps the old behaviour (start from []).
+$knownSession = session_token_well_formed($session_token) && is_file(session_file_path($session_token));
+$state = $knownSession ? (load_session_state($session_token) ?? []) : null;
+if (!$knownSession) {
     api_log('contact_displayed.reject.unknown_session', [
         'well_formed' => session_token_well_formed($session_token),
     ]);

@@ -92,8 +92,11 @@ if (!$session_token) {
 // Only act on sessions a launch created. The launch writes the session file
 // before the user can open the dialer, so a real webhook always finds one; an
 // unknown token used to create a fresh file holding the whole request body.
-$state = session_token_well_formed($session_token) ? load_session_state($session_token) : null;
-if (!is_array($state)) {
+// Reject only a MISSING file: a file mid-rewrite by a concurrent webhook can
+// read as empty, and that case keeps the old behaviour (start from []).
+$knownSession = session_token_well_formed($session_token) && is_file(session_file_path($session_token));
+$state = $knownSession ? (load_session_state($session_token) ?? []) : null;
+if (!$knownSession) {
     api_log('call_done.reject.unknown_session', [
         'well_formed' => session_token_well_formed($session_token),
     ]);
