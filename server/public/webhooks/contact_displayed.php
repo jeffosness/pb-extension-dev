@@ -18,6 +18,17 @@ if (!$session_token) {
     exit;
 }
 
+// Only act on sessions a launch created (see call_done.php).
+$state = session_token_well_formed($session_token) ? load_session_state($session_token) : null;
+if (!is_array($state)) {
+    api_log('contact_displayed.reject.unknown_session', [
+        'well_formed' => session_token_well_formed($session_token),
+    ]);
+    http_response_code(404);
+    echo 'Unknown session';
+    exit;
+}
+
 $raw = file_get_contents('php://input');
 $payload = json_decode($raw, true);
 
@@ -33,7 +44,6 @@ if (!is_array($payload)) {
     exit;
 }
 
-$state = load_session_state($session_token) ?? [];
 $contactsMap = $state['contacts_map'] ?? [];
 
 /**

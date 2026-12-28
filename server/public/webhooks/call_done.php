@@ -58,7 +58,7 @@
 //                "username": "…@…", "email": "…@…" },
 //     "custom_fields": { "Manager": "…", "Custom Date": "…", ... },
 //     "typed_custom_fields": [ { "type": "6", "name": "Manager", "value": "…" }, ... ],
-//     "custom_data": {"client_id": "…", "source": "…", "crm_name": "…"}, // echoes the launch's custom_data; [] only if none was sent
+//     "custom_data": {"client_id_hash": "…", "source": "…", "crm_name": "…"}, // echoes the launch's custom_data; [] only if none was sent
 //     "outbound_caller_id": "+18885577291",
 //     "call_history": { "1": { "call_id": "…", "datetime": "…", "phone_number": "…",
 //                         "connected": true|false }, ... },   // OBJECT keyed "1","2"…, not a list
@@ -89,6 +89,19 @@ if (!$session_token) {
     exit;
 }
 
+// Only act on sessions a launch created. The launch writes the session file
+// before the user can open the dialer, so a real webhook always finds one; an
+// unknown token used to create a fresh file holding the whole request body.
+$state = session_token_well_formed($session_token) ? load_session_state($session_token) : null;
+if (!is_array($state)) {
+    api_log('call_done.reject.unknown_session', [
+        'well_formed' => session_token_well_formed($session_token),
+    ]);
+    http_response_code(404);
+    echo 'Unknown session';
+    exit;
+}
+
 $raw = file_get_contents('php://input');
 $payload = json_decode($raw, true);
 
@@ -105,8 +118,6 @@ if (!is_array($payload)) {
     echo 'Invalid JSON';
     exit;
 }
-
-$state = load_session_state($session_token) ?? [];
 
 // Build lastCall snapshot
 $lastCall = [
@@ -177,6 +188,7 @@ if ($status !== '') {
 $state['stats'] = $stats;
 
 // --- Daily per-agent stats ---
+$dailyFile = null;
 if (isset($payload['agent']) && isset($payload['agent']['user_id'])) {
     $agentId = (string)$payload['agent']['user_id'];
 
@@ -196,7 +208,10 @@ if (isset($payload['agent']) && isset($payload['agent']['user_id'])) {
         @mkdir($dailyDir, 0775, true);
     }
 
-    $dailyFile = $dailyDir . '/' . $dateKey . '_' . $agentId . '.json';
+    // Date and agent id come from the payload; a bad shape skips the stats.
+    $dailyFile = daily_stats_file_path($dailyDir, (string)$dateKey, $agentId);
+}
+if ($dailyFile !== null) {
 
     $dailyData = [
         'agent_id' => $agentId,

@@ -2209,6 +2209,51 @@ function pb_softphone_signature_valid(string $rawBody, string $sigHeader, string
     return hash_equals(hash_hmac('sha256', $rawBody, $secret), $sigHeader);
 }
 
+/**
+ * Is $runtime a PhoneBurner softphone URL we may hand the user's PAT to?
+ * softphone.php appends ?token=<PAT> to it, so anything caller-chosen would
+ * leak the token. Shape (softphone_config.js): https://<origin>/softphone/<slug>/
+ * with a hex slug, no query, fragment, userinfo or port beyond the origin.
+ * $extraOrigins (config SOFTPHONE_RUNTIME_ORIGINS) adds origins such as a
+ * local PhoneBurner for testing; the default is www.phoneburner.com only.
+ */
+function softphone_runtime_allowed(string $runtime, $extraOrigins = []): bool
+{
+    $origins = ['https://www.phoneburner.com'];
+    if (is_array($extraOrigins)) {
+        foreach ($extraOrigins as $o) {
+            if (is_string($o) && $o !== '') $origins[] = strtolower(rtrim($o, '/'));
+        }
+    }
+    $p = parse_url($runtime);
+    if (!is_array($p) || empty($p['scheme']) || empty($p['host'])) return false;
+    if (isset($p['user']) || isset($p['pass']) || isset($p['query']) || isset($p['fragment'])) return false;
+    $origin = strtolower($p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : ''));
+    if (!in_array($origin, $origins, true)) return false;
+    return preg_match('#^/softphone/[a-f0-9]{8,64}/?$#', (string)($p['path'] ?? '')) === 1;
+}
+
+/**
+ * Session tokens are bin2hex(random_bytes(16)) at every launch. Webhooks check
+ * the shape before touching the filesystem.
+ */
+function session_token_well_formed($token): bool
+{
+    return is_string($token) && preg_match('/^[a-f0-9]{32}$/', $token) === 1;
+}
+
+/**
+ * Path of the per-agent daily stats file call_done.php keeps, or null when the
+ * webhook's date or agent id isn't the expected shape (both come from the
+ * payload, so they must never reach the path unchecked).
+ */
+function daily_stats_file_path(string $dir, string $dateKey, string $agentId): ?string
+{
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateKey) !== 1) return null;
+    if (preg_match('/^\d{1,20}$/', $agentId) !== 1) return null;
+    return safe_file_path($dir, $dateKey . '_' . $agentId . '.json');
+}
+
 
 
 /**

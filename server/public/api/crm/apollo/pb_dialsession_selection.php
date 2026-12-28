@@ -167,14 +167,14 @@ $payload = [
   'contacts'    => $pbContacts,
   'preset_id'   => null,
   'custom_data' => [
-    'client_id' => $client_id,
+    'client_id_hash' => substr(hash('sha256', (string)$client_id), 0, 12),
     'source'    => 'apollo-selection',
     'crm_name'  => 'apollo',
   ],
   'callbacks'    => $callbacks,
   'webhook_meta' => [
     'session_token' => $session_token,
-    'client_id'     => $client_id,
+    'client_id_hash'     => substr(hash('sha256', (string)$client_id), 0, 12),
     'crm_name'      => 'apollo',
   ],
 ];
