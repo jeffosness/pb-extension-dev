@@ -215,19 +215,27 @@ function az_lookup_assignee_id(string $jwt, ?int $userId): ?int {
  */
 function az_with_token_lock(string $client_id, callable $fn) {
   // Keyed on the CURRENT id (not the token file's path, which moves during a
-  // client_id rotation) so old-id and new-id callers share one lock.
-  $path = client_token_path_raw('agencyzoom', client_id_current($client_id)) . '.lock';
-  $old  = umask(0077);
-  $fh   = @fopen($path, 'c');
-  umask($old);
-  if ($fh === false) {
-    _pb_write_api_log('agencyzoom_token_lock.unavailable', [
-      'client_id_hash' => substr(hash('sha256', $client_id), 0, 12),
-    ]);
-    return $fn(); // proceed unlocked rather than drop the call log
+  // client_id rotation) so old-id and new-id callers share one lock. A
+  // rotation holds this lock under both names while it moves the file; if one
+  // finished while we waited, the current id changed, so take the new lock.
+  for ($attempt = 0; ; $attempt++) {
+    $current = client_id_current($client_id);
+    $path = client_token_path_raw('agencyzoom', $current) . '.lock';
+    $old  = umask(0077);
+    $fh   = @fopen($path, 'c');
+    umask($old);
+    if ($fh === false) {
+      _pb_write_api_log('agencyzoom_token_lock.unavailable', [
+        'client_id_hash' => substr(hash('sha256', $client_id), 0, 12),
+      ]);
+      return $fn(); // proceed unlocked rather than drop the call log
+    }
+    flock($fh, LOCK_EX);
+    if ($attempt >= 2 || client_id_current($client_id) === $current) break;
+    flock($fh, LOCK_UN);
+    fclose($fh);
   }
   try {
-    flock($fh, LOCK_EX);
     return $fn();
   } finally {
     flock($fh, LOCK_UN);

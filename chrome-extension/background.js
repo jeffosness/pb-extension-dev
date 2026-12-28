@@ -638,7 +638,16 @@ async function resolveClientId() {
   }
   if (res[CLIENT_ID_ROTATED_KEY]) {
     const other = res[CLIENT_ID_OTHER_KEY];
-    if (other && (other.next_try || 0) <= Date.now()) rotateOtherBackend(other); // not awaited
+    if (other) {
+      await envReady.catch(() => {});
+      if (other.url === BASE_URL) {
+        // The user switched to the backend still holding the old id: finish
+        // that rotation before the new id is used there.
+        await rotateOtherBackend(other);
+      } else if ((other.next_try || 0) <= Date.now()) {
+        rotateOtherBackend(other); // not awaited
+      }
+    }
     return current;
   }
   if ((res[CLIENT_ID_NEXT_TRY_KEY] || 0) > Date.now()) return current;
@@ -706,6 +715,9 @@ async function rotateOtherBackend(other) {
   const { http, json, code } = await postRotation(other.url, other.old, other.new);
   if (json?.ok || ["client_id_conflict", "new_in_use", "bad_request"].includes(code)) {
     await chrome.storage.local.remove([CLIENT_ID_OTHER_KEY]);
+    if (code === "client_id_conflict") {
+      await chrome.storage.local.set({ [CLIENT_ID_CONFLICT_KEY]: Date.now() });
+    }
     return;
   }
   const wait = http === 503 ? CLIENT_ID_RETRY_SOON_MS : CLIENT_ID_RETRY_MS;
@@ -745,8 +757,20 @@ async function api(path, body = {}, baseUrl = BASE_URL, rotationRetried = false)
   // here (same pending pair, server says "already") and retry once.
   if (json?.error?.code === "client_id_retired" && !rotationRetried) {
     await chrome.storage.local.remove([CLIENT_ID_NEXT_TRY_KEY]);
-    const next = await getClientId();
-    if (next !== client_id) return api(path, body, baseUrl, true);
+    const wasRotated = (await chrome.storage.local.get([CLIENT_ID_ROTATED_KEY]))[CLIENT_ID_ROTATED_KEY];
+    let next = await getClientId();
+    if (next === client_id && !wasRotated) return json; // rotation retry failed; try later
+    if (next === client_id) {
+      // Our own, already-rotated id was revoked: someone else rotated the old
+      // id too (see rotate_client_id). Start clean and ask the user to reconnect.
+      next = crypto.randomUUID();
+      await chrome.storage.local.set({
+        pb_unified_client_id: next,
+        [CLIENT_ID_ROTATED_KEY]: true,
+        [CLIENT_ID_CONFLICT_KEY]: Date.now(),
+      });
+    }
+    return api(path, body, baseUrl, true);
   }
   return json;
 }

@@ -40,6 +40,9 @@ final class ClientIdRotationTest extends TestCase
             }
             $fwd = client_id_forward_path($id);
             if ($fwd) @unlink($fwd);
+            $rev = client_id_reverse_path($id);
+            if ($rev) @unlink($rev);
+            @unlink(client_token_path_raw('agencyzoom', $id) . '.lock');
         }
         $idxPath = client_index_file_path();
         $idx = load_client_index();
@@ -108,15 +111,44 @@ final class ClientIdRotationTest extends TestCase
         $this->assertSame('rotated', rotate_client_id($old, $new)['status']);
         $this->assertSame('already', rotate_client_id($old, $new)['status']);
         $this->assertSame('conflict', rotate_client_id($old, $this->uuid())['status']);
-        // Someone else held the old id: what it moved to is wiped, so neither
-        // caller keeps the tokens.
+        // Someone else held the old id: the id it moved to is revoked, so
+        // neither caller keeps the tokens.
         $this->assertNull(load_pb_token($new), 'conflict wipes the rotated tokens');
         $this->assertTrue(client_id_retired($old));
+        $this->assertTrue(client_id_retired($new), 'the first target is refused at the API');
 
-        // Only once: a later conflict can't keep wiping a reconnected user.
-        save_pb_token($new, 'reconnected');
+        // Only once, and a revoked id can't be reused as a target.
         $this->assertSame('conflict', rotate_client_id($old, $this->uuid())['status']);
-        $this->assertSame('reconnected', load_pb_token($new));
+        $this->assertSame('new_in_use', rotate_client_id($this->uuid(), $new)['status']);
+    }
+
+    #[Test]
+    public function conflict_removes_the_first_targets_member_link(): void
+    {
+        $old = $this->uuid();
+        $attacker = $this->uuid();
+        $member = 'test' . bin2hex(random_bytes(4));
+        $this->members[] = $member;
+        save_user_profile($old, $member, ['username' => 'u']);
+        save_pb_token($old, 'pat');
+        rotate_client_id($old, $attacker);           // someone holding a copy rotates first
+        rotate_client_id($old, $this->uuid());       // the real install arrives: conflict
+
+        $this->assertArrayNotHasKey($attacker, load_client_index());
+        $this->assertNotContains($attacker, load_user_settings($member)['client_ids']);
+    }
+
+    #[Test]
+    public function a_late_write_is_folded_in_for_new_id_callers_too(): void
+    {
+        $old = $this->uuid();
+        $new = $this->uuid();
+        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r1']);
+        rotate_client_id($old, $new);
+        touch(client_token_path_raw('agencyzoom', $new), time() - 60);
+        atomic_write_json(client_token_path_raw('agencyzoom', $old), ['refresh_token' => 'r2']);
+        $this->assertSame('r2', load_agencyzoom_tokens($new)['refresh_token']);
+        $this->assertFileDoesNotExist(client_token_path_raw('agencyzoom', $old));
     }
 
     #[Test]
