@@ -1,0 +1,7 @@
+# Internal PHP files: included by endpoints, never requested over HTTP.
+# They print nothing when hit directly today; this keeps it that way if one
+# ever grows top-level output (config, tokens, stack traces). Applies to every
+# subdirectory. Endpoints are named differently (state.php, *_finish.php, ...).
+<FilesMatch "^(config.*|utils|bootstrap|version|.+_helpers|.+_logger|.+_lib)\.php$">
+    Require all denied
+</FilesMatch>

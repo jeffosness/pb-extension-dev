@@ -46,7 +46,7 @@ function add_check(&$results, $name, $ok, $details = null) {
 
 $configPath = $baseDir . '/config.php';
 if (!file_exists($configPath)) {
-  add_check($results, 'config.php exists', false, $configPath);
+  add_check($results, 'config.php exists', false);
   echo json_encode($results, JSON_PRETTY_PRINT);
   exit;
 }
@@ -62,20 +62,18 @@ $requiredDirs = [
   'METRICS_DIR'       => $baseDir . '/metrics',
 ];
 
+// Public endpoint: report pass/fail only, never the paths (they say where the
+// tokens live). It also never creates directories; deploy and setup do that.
 foreach ($requiredDirs as $label => $dir) {
-  // Create if missing
-  if (!is_dir($dir)) {
-    @mkdir($dir, 0775, true);
-  }
-  add_check($results, "$label exists", is_dir($dir), $dir);
-  add_check($results, "$label writable", is_writable($dir), $dir);
+  add_check($results, "$label exists", is_dir($dir));
+  add_check($results, "$label writable", is_writable($dir));
 }
 
 // Log directory check. Everything logs to <log dir>/api.log (same rule as
 // pb_log_dir() in utils.php; this file doesn't load utils). Checks the
 // directory only — never writes a line into a log.
 $logDir = defined('PB_LOG_DIR') ? (string)PB_LOG_DIR : (dirname(__DIR__, 2) . '/var/log');
-add_check($results, 'Log dir writable (api.log)', is_dir($logDir) && is_writable($logDir), $logDir);
+add_check($results, 'Log dir writable (api.log)', is_dir($logDir) && is_writable($logDir));
 
 // PHP extensions the code calls. A missing one fails SILENTLY at runtime:
 // mbstring was absent on the VPS until 2026-12-05 and Forth transcripts over
