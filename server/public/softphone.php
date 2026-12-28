@@ -47,7 +47,9 @@ header('Referrer-Policy: strict-origin-when-cross-origin');
 $token = '';
 $testToken = cfg()['SOFTPHONE_TEST_TOKEN'] ?? '';
 $client_id = $code !== '' ? temp_code_retrieve_and_delete($code) : null; // consume the code regardless
-if ($testToken !== '') {
+// The test token still needs a valid code: without one, anyone loading this
+// page on an env that sets it would be handed that token.
+if ($client_id && $testToken !== '') {
     $token = $testToken;
 } elseif ($client_id) {
     $pat = load_pb_token($client_id);
@@ -108,8 +110,16 @@ if ($client_id && $crmId !== '' && $crmName !== '') {
     ]);
 }
 
-// Only accept an http(s) runtime URL.
-$runtimeOk = ($runtime !== '' && preg_match('#^https?://#i', $runtime) === 1);
+// The token is appended to this URL, so it must be PhoneBurner's own softphone
+// (softphone_config.js: {runtimeBase}/softphone/{slug}/), never a caller-chosen
+// host. SOFTPHONE_RUNTIME_ORIGINS in config.php can add origins for local testing.
+$runtimeOk = softphone_runtime_allowed($runtime, cfg()['SOFTPHONE_RUNTIME_ORIGINS'] ?? []);
+if (!$runtimeOk && $runtime !== '') {
+    _pb_write_api_log('softphone.runtime_rejected', [
+        'client_id_hash' => $client_id ? substr(hash('sha256', (string)$client_id), 0, 12) : null,
+        'runtime_host'   => (string)(parse_url($runtime, PHP_URL_HOST) ?? ''),
+    ]);
+}
 
 // Build the iframe src with the token appended.
 $iframeSrc = '';

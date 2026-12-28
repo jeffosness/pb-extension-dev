@@ -212,12 +212,12 @@ $payload = [
   'name'        => 'CINC – ' . gmdate('c'),
   'contacts'    => $pbContacts,
   'preset_id'   => null,
-  'custom_data' => ['client_id' => $client_id, 'source' => 'cinc-selection', 'crm_name' => 'cinc'],
+  'custom_data' => ['client_id_hash' => substr(hash('sha256', (string)$client_id), 0, 12), 'source' => 'cinc-selection', 'crm_name' => 'cinc'],
   'callbacks'   => [
     ['callback_type' => 'api_contact_displayed', 'callback' => $base . '/webhooks/contact_displayed.php?s=' . urlencode($session_token)],
     ['callback_type' => 'api_calldone',          'callback' => $base . '/webhooks/call_done.php?s=' . urlencode($session_token)],
   ],
-  'webhook_meta' => ['session_token' => $session_token, 'client_id' => $client_id, 'crm_name' => 'cinc'],
+  'webhook_meta' => ['session_token' => $session_token, 'client_id_hash' => substr(hash('sha256', (string)$client_id), 0, 12), 'crm_name' => 'cinc'],
 ];
 
 $pbResult = pb_dialsession_or_fail($pat, $payload, 'cinc_selection', [

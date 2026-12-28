@@ -49,6 +49,12 @@ return [
     // Leave EMPTY/unset in production so each user's own PAT is used.
     'SOFTPHONE_TEST_TOKEN' => '',
 
+    // Optional. softphone.php only hands the PAT to https://www.phoneburner.com
+    // softphone URLs. For local testing against another PhoneBurner (the
+    // extension's pb_softphone_runtime_override), list its origin here, e.g.
+    // ['http://localhost:8080']. Leave unset in production.
+    // 'SOFTPHONE_RUNTIME_ORIGINS' => [],
+
     // ── Logging ──────────────────────────────────────────────────
     // No config key: everything logs to <repo>/var/log/api.log
     //   Dev:  /opt/pb-extension-dev/var/log/api.log

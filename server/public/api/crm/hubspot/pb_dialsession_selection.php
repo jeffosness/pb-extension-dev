@@ -309,7 +309,7 @@ $payload = [
   'contacts'    => $pbContacts,
   'preset_id'   => null,
   'custom_data' => [
-    'client_id'   => $client_id,
+    'client_id_hash'   => substr(hash('sha256', (string)$client_id), 0, 12),
     'source'      => 'hubspot-selection',
     'crm_name'    => 'hubspot',
     // Per-user attribution for Salt/PB — see hs_helpers.php owner-id
@@ -325,7 +325,7 @@ $payload = [
   'callbacks'    => $callbacks,
   'webhook_meta' => [
     'session_token' => $session_token,
-    'client_id'     => $client_id,
+    'client_id_hash'     => substr(hash('sha256', (string)$client_id), 0, 12),
     'crm_name'      => 'hubspot',
   ],
 ];

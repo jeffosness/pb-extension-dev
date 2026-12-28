@@ -211,14 +211,14 @@ $payload = [
   'contacts'    => $pbContacts,
   'preset_id'   => null,
   'custom_data' => [
-    'client_id' => $client_id,
+    'client_id_hash' => substr(hash('sha256', (string)$client_id), 0, 12),
     'source'    => 'forth-selection',
     'crm_name'  => 'forth',
   ],
   'callbacks'    => $callbacks,
   'webhook_meta' => [
     'session_token' => $session_token,
-    'client_id'     => $client_id,
+    'client_id_hash'     => substr(hash('sha256', (string)$client_id), 0, 12),
     'crm_name'      => 'forth',
   ],
 ];
