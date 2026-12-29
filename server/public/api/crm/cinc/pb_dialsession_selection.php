@@ -6,11 +6,12 @@
 //   { client_id, host, lead_ids: [...], context: { url, title } }
 //
 // The CINC connection belongs to the SITE (a broker connected it once), so
-// this reads that site's shared token. Who may launch (Jeff, 2026-12-22):
-// any PhoneBurner user, for the lead ids they send. Lead ids are long random
-// values a rep only gets by seeing them in CINC, and there is deliberately NO
-// endpoint that lists a site's leads, so this cannot be used to browse a
-// brokerage. A PhoneBurner-team check is a planned backstop (#307).
+// this reads that site's shared token. Who may launch (Jeff, 2026-12-28):
+// the PhoneBurner user who connected the site, or one whose PhoneBurner login
+// email is on the site's own domain (cinc_email_on_site). Reps are told to use
+// their brokerage email. There is deliberately NO endpoint that lists a site's
+// leads, so this can't be used to browse a brokerage; a PhoneBurner-account
+// check is the planned next step before a second brokerage connects (#307).
 //
 // Each lead is read from CINC (GET site/leads/{id}): names, phones, email,
 // address and labels. Leads with a do-not-call label, no phone, or in the
@@ -62,6 +63,29 @@ rate_limit_or_fail('cinc_site_' . $siteKey, 30);
 // The site's shared CINC token
 // -----------------------------------------------------------------------------
 $site = load_cinc_site_tokens($siteKey);
+
+// Same-team check (see header).
+if (is_array($site)) {
+  $connector = (string)($site['connected_by']['member_user_id'] ?? '');
+  $pbEmail = $member_user_id ? (string)(load_user_settings($member_user_id)['profile']['email_address'] ?? '') : '';
+  $siteHost = (string)($site['site_host'] ?? $host);
+  $allowed = ($member_user_id && $connector !== '' && (string)$member_user_id === $connector)
+    || cinc_email_on_site($pbEmail, $siteHost);
+  if (!$allowed) {
+    api_log('cinc_launch.reject.not_on_site', [
+      'client_id_hash' => $cidHash,
+      'site_key'       => substr($siteKey, 0, 12),
+      'has_email'      => $pbEmail !== '',
+    ]);
+    $domain = cinc_normalize_host($siteHost) ?? $host;
+    api_error(
+      "To dial this site's CINC leads, sign in to PhoneBurner with your @{$domain} email address. "
+      . "In the extension, open Settings, disconnect PhoneBurner, and connect again with a Personal Access Token from that account.",
+      'cinc_not_on_site', 403
+    );
+  }
+}
+
 $why  = null;
 $token = cinc_get_access_token($siteKey, $why);
 if ($token === null) {

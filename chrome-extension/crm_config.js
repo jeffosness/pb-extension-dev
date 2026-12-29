@@ -86,13 +86,12 @@ const CRM_REGISTRY = [
     // (GH #307). Each brokerage runs CINC on its OWN domain, so hostMatch only
     // covers the sandbox; customer domains are recognized from the page itself
     // (background.js cincPageProbe) and remembered in CRM_LEARNED_HOSTS.
-    // devOnly until the customer pilot passes.
+    // Live since v0.9.3 (was devOnly); background.js cincEnabled() is the switch.
     id: "cinc",
     displayName: "CINC",
     level: 3,
     hostMatch: "cincsandbox.com",
     learnsHosts: true,
-    devOnly: true,
     // Hash-routed app: a lead lives at /dashboard/spa#leads/details/{leadId}/.
     hashRouting: true,
     hashRecordPattern: "leads/details/([A-Za-z0-9]+)",
