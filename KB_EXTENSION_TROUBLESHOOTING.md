@@ -532,6 +532,8 @@ A: Yes — but **disconnect before uninstalling** for a complete cleanup:
 1. In the extension popup → Settings → click **Disconnect** for each connected service (PhoneBurner, HubSpot, Close, Apollo, Forth, AgencyZoom, Leap CRM). This clears tokens both locally and on PhoneBurner's backend.
 2. Then uninstall the extension from `chrome://extensions`.
 
+**Connections you stop using** are removed automatically: if the extension isn't used in a browser for 30 days, the backend deletes that browser's saved PhoneBurner token and every connected CRM. The next time the rep opens the extension it shows PhoneBurner (and the CRM) as not connected; they paste a PAT and reconnect the CRM as on first setup. PhoneBurner PATs that go unused for 30 days stop working anyway, so a fresh PAT is often needed regardless.
+
 **Dial session data** (the contact list the backend keeps so the Follow widget can show who's being called) is deleted automatically within 7 days of the session's last activity. Nothing is needed from the customer.
 
 **Leap CRM call history** (for the "called recently" and attempts settings: Leap customer numbers, the time of the rep's last call and how many calls, no names or phone numbers) is kept per PhoneBurner user and removed 180 days after the last call to that customer.

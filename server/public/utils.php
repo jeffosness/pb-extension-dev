@@ -420,12 +420,146 @@ function client_token_path(string $provider, string $client_id): string
         return $sink . '/' . $provider . '-' . bin2hex(random_bytes(8)) . '.json';
     }
     $current = client_id_current($client_id);
+    client_id_mark_used($current);
     $path = client_token_path_raw($provider, $current);
     if ($current !== $client_id && !is_file($path)) {
         $old = client_token_path_raw($provider, $client_id);
         if (is_file($old)) return $old;
     }
     return $path;
+}
+
+// -------------------------------------------------------------------------
+// Idle token purge (Jeff, 2026-12-28): a browser that hasn't used the
+// extension for TOKEN_IDLE_DAYS loses every stored token (PhoneBurner PAT and
+// all CRM tokens) and reconnects. PhoneBurner PATs unused for 30 days stop
+// working anyway. "Used" is any token access from a web request (popup,
+// launch, webhook, logger); CLI jobs (the AgencyZoom/CINC keep-alive crons,
+// this purge) don't count, or nobody would ever go idle. CINC site tokens are
+// per site, not per browser, and are not touched.
+// Marker: TOKENS_DIR/last_used/<client_id>, mtime = last use (throttled).
+// -------------------------------------------------------------------------
+
+const TOKEN_IDLE_DAYS = 30;
+const TOKEN_USED_THROTTLE = 3600;
+
+function client_id_last_used_path(string $client_id): ?string
+{
+    $id = normalize_client_id($client_id);
+    return $id === null ? null : tokens_base_dir() . '/last_used/' . $id;
+}
+
+function client_id_mark_used(string $client_id): void
+{
+    if (PHP_SAPI === 'cli') return;
+    $path = client_id_last_used_path($client_id);
+    if ($path === null) return;
+    clearstatcache(true, $path);
+    $m = @filemtime($path);
+    if ($m !== false && time() - $m < TOKEN_USED_THROTTLE) return;
+    ensure_dir_secure(dirname($path));
+    @touch($path);
+}
+
+/**
+ * Delete every token for browsers idle longer than TOKEN_IDLE_DAYS. A browser
+ * with tokens but no marker yet (stored before this shipped) gets one dated
+ * $now, so the 30 days start at deploy, never retroactively.
+ * Returns counts; with $dryRun nothing is written or deleted.
+ */
+function purge_idle_client_tokens(?int $now = null, bool $dryRun = false): array
+{
+    $now = $now ?? time();
+    $cutoff = $now - TOKEN_IDLE_DAYS * 86400;
+    $stats = ['clients' => 0, 'active' => 0, 'clock_started' => 0, 'purged' => 0, 'files' => 0, 'stale_markers' => 0, 'errors' => 0];
+
+    $ids = [];
+    foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
+        foreach (glob(tokens_base_dir() . '/' . $prov . '/*.json') ?: [] as $f) {
+            $id = basename($f, '.json');
+            // (atomic_write_json temp files have no .json suffix, so never match)
+            if (preg_match('/^[a-zA-Z0-9_-]+$/', $id)) $ids[$id] = true;
+        }
+    }
+
+    foreach (array_keys($ids) as $id) {
+        $stats['clients']++;
+        $marker = client_id_last_used_path($id);
+        clearstatcache(true, $marker);
+        $m = @filemtime($marker);
+        if ($m === false) {
+            $stats['clock_started']++;
+            if (!$dryRun) {
+                ensure_dir_secure(dirname($marker));
+                if (!@touch($marker, $now)) {
+                    $stats['errors']++;
+                    _pb_write_api_log('token_idle_purge.marker_failed', [
+                        'client_id_hash' => substr(hash('sha256', $id), 0, 12),
+                    ]);
+                }
+            }
+            continue;
+        }
+        if ($m >= $cutoff) { $stats['active']++; continue; }
+
+        $stats['purged']++;
+        if ($dryRun) {
+            foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
+                if (is_file(client_token_path_raw($prov, $id))) $stats['files']++;
+            }
+            continue;
+        }
+        // AgencyZoom's keep-alive refresh re-reads under this lock, so it
+        // can't write the tokens back after we delete them.
+        $azLocks = client_id_lock_files('agencyzoom', [$id]);
+        $removed = [];
+        $failed = [];
+        try {
+            // Re-check right before deleting: the user may have come back
+            // since the marker was read.
+            clearstatcache(true, $marker);
+            if ((@filemtime($marker) ?: 0) >= $cutoff) {
+                $stats['purged']--;
+                $stats['active']++;
+                continue;
+            }
+            foreach (CLIENT_ID_TOKEN_PROVIDERS as $prov) {
+                $f = client_token_path_raw($prov, $id);
+                if (!is_file($f)) continue;
+                if (@unlink($f)) {
+                    $removed[] = $prov;
+                    $stats['files']++;
+                    // Own event name: a mass purge must not read as a delete spike.
+                    audit_token_event('idle_purge', $prov, $id, 'ok');
+                } else {
+                    $failed[] = $prov;
+                }
+            }
+        } finally {
+            client_id_unlock_files($azLocks);
+        }
+        // Keep the marker when a delete failed, so tomorrow's run tries again
+        // instead of granting the leftover tokens another 30 days.
+        if (!$failed) @unlink($marker);
+        if ($failed) $stats['errors']++;
+        _pb_write_api_log('token_idle_purge', [
+            'client_id_hash' => substr(hash('sha256', $id), 0, 12),
+            'idle_days'      => (int)floor(($now - $m) / 86400),
+            'providers'      => $removed,
+            'failed'         => $failed,
+        ]);
+    }
+
+    // Markers left by browsers that disconnected everything (no tokens now).
+    foreach (glob(tokens_base_dir() . '/last_used/*') ?: [] as $marker) {
+        $id = basename($marker);
+        if (isset($ids[$id])) continue;
+        if ((@filemtime($marker) ?: $now) < $cutoff) {
+            $stats['stale_markers']++;
+            if (!$dryRun) @unlink($marker);
+        }
+    }
+    return $stats;
 }
 
 /**
