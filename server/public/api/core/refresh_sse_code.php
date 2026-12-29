@@ -33,8 +33,9 @@ if (!is_array($state)) {
     api_error('Session not found', 'not_found', 404);
 }
 
-// Verify the session belongs to this client
-if (($state['client_id'] ?? '') !== $client_id) {
+// Verify the session belongs to this client (a session launched before a
+// client_id rotation still carries the old id; client_id_current follows it).
+if (client_id_current((string)($state['client_id'] ?? '')) !== $client_id) {
     api_error('Session does not belong to this client', 'forbidden', 403);
 }
 
