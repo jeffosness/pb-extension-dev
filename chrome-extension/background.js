@@ -83,11 +83,11 @@ function leapcrmEnabled() {
   return true;
 }
 
-// CINC (L3, GH #307) feature gate. Dev-only while it's built and piloted.
-// TO LAUNCH: return true here, drop devOnly from the crm_config.js entry, and
-// make sure the prod backend has the CINC server code first.
+// CINC (L3, GH #307) feature gate. Launched in v0.9.3 for the customer pilot
+// (it was `CURRENT_ENV === "dev"`). Kept as a named gate so it can be switched
+// off without a revert; pair with devOnly in the crm_config.js entry.
 function cincEnabled() {
-  return CURRENT_ENV === "dev";
+  return true;
 }
 
 // Hosts learned for CRMs that customers run on their own domain (CINC). Loaded

@@ -468,4 +468,18 @@ final class CincHelpersTest extends TestCase
         $inner = cinc_with_site_lock($k, fn () => cinc_with_site_lock($k, fn () => 'inner ran'), 1);
         $this->assertSame('inner ran', $inner);
     }
+
+    #[Test]
+    public function launch_email_must_be_on_the_sites_domain(): void
+    {
+        $this->assertTrue(cinc_email_on_site('agent@rockonerealty.example', 'rockonerealty.example'));
+        $this->assertTrue(cinc_email_on_site('Agent@RockOneRealty.example', 'www.rockonerealty.example'));
+        $this->assertTrue(cinc_email_on_site('agent@brokerage.example', 'homes.brokerage.example'));
+        $this->assertFalse(cinc_email_on_site('agent@gmail.com', 'rockonerealty.example'), 'free mail never counts');
+        $this->assertFalse(cinc_email_on_site('agent@otherbrokerage.example', 'rockonerealty.example'));
+        $this->assertFalse(cinc_email_on_site('agent@realty.example', 'rockonerealty.example'), 'suffix without a dot boundary');
+        $this->assertFalse(cinc_email_on_site('agent@evil.rockonerealty.example.attacker.example', 'rockonerealty.example'));
+        $this->assertFalse(cinc_email_on_site('', 'rockonerealty.example'));
+        $this->assertFalse(cinc_email_on_site('no-at-sign', 'rockonerealty.example'));
+    }
 }

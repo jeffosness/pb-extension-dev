@@ -1041,6 +1041,53 @@ Click-to-call buttons, and AI call summaries and transcripts in Leap, aren't par
 
 ---
 
+## 31. CINC
+
+**What it does (v0.9.3+):** agents check leads on their CINC leads page and start a PhoneBurner dial session from the extension popup. The Follow widget opens each lead's page in CINC as it comes up. Leads with a Do Not Call label, leads without a phone number and leads in the trash are skipped, and the popup says how many.
+
+**Not yet:** calls are not written back to CINC. Call results and notes stay in PhoneBurner for now.
+
+### Connecting CINC (once per brokerage)
+
+- **Who connects:** a **broker or the site owner**. CINC only lets those roles authorize outside apps, so agents can't connect it themselves. One connection covers the whole site; agents never connect anything in CINC.
+- **How:** the broker opens the extension popup on any page of their CINC site and clicks **Connect CINC**, then signs in to CINC and clicks Allow.
+- **Email rule for connecting:** the CINC login must match the broker's PhoneBurner login email, or both must be on the brokerage's own domain (for example, both @yourbrokerage.com).
+- **Disconnect:** only the PhoneBurner user who connected the site can disconnect it (popup, **Settings**).
+
+### Dialing CINC leads (agents)
+
+1. Sign in to PhoneBurner with your **brokerage email address**, the same domain as your CINC site (for example, agent@yourbrokerage.com for yourbrokerage.com). Personal addresses like Gmail can't dial a site's leads.
+2. On your CINC leads page, check the leads you want to call.
+3. Open the extension popup and click the launch button. Up to 100 leads per session.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "To dial this site's CINC leads, your PhoneBurner login needs your @… email address" | The agent's PhoneBurner login email isn't on the brokerage's domain | The PhoneBurner account admin changes the agent's login email to their brokerage address; the next launch works (no reconnect needed). If the agent has a separate PhoneBurner login on that address, connect its Personal Access Token in **Settings** instead. |
+| "CINC isn't connected for this site yet" | No broker has connected this site | A broker or the site owner connects it once (see above). |
+| "CINC needs to be reconnected for this site" | CINC stopped accepting the site's connection (for example, it went unused for 30 days, or the broker's access changed) | The broker reconnects from the popup on the CINC site. |
+| Fewer contacts in the session than leads checked | Do Not Call label, no phone number, or lead in the trash | Expected. The popup shows how many were skipped. |
+| The popup doesn't recognize the CINC site | The extension hasn't seen this site yet | Open the CINC leads page, wait for it to finish loading, then open the popup again. |
+
+**Escalate if:** a broker with the right role can't finish connecting, or a session starts but the Follow widget never opens leads. Ask for: the CINC site address, the extension version, whether the person is a broker or an agent, and the approximate time.
+
+---
+
+## 32. "Please reconnect" after updating to v0.9.3
+
+**What it is:** v0.9.3 moves each browser's saved connections to a new private ID the first time the extension is used after the update. Users normally see nothing and keep working.
+
+**If the popup says "Please reconnect":** the update found that this browser's old connection had already been moved by another copy of the extension (for example, a copied browser profile). For safety, the connections were cleared rather than moved.
+
+1. In PhoneBurner, create a new Personal Access Token and delete the old one.
+2. In the extension, open **Settings** and connect PhoneBurner with the new token.
+3. Reconnect each CRM (HubSpot, Close, Apollo, Forth, AgencyZoom, Leap CRM) from Settings.
+
+**Escalate if:** several people on one team see this notice. Ask for: the account email, the extension version and the approximate time. It should be rare, so engineering wants to know.
+
+---
+
 ## Escalation Contact
 
 When escalating to PhoneBurner engineering:

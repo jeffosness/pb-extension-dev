@@ -75,6 +75,8 @@ The essentials by CRM:
 
 🔹 Leap CRM — Pick a workflow stage (like Lead) and dial its newest leads first, 25 to 500 at a time, optionally only customers with a flag you choose. Customers with your Do Not Call flag, lost jobs, and anyone you called recently or have called too many times are skipped, with the window and limit set by you. Every call adds a note to the job with your name, the result and your notes, and you can have specific results move the job to a stage, add a flag or create a follow-up task. Marking a call Do Not Call adds your DNC flag in Leap. Connect with an API key from your Leap admin.
 
+🔹 CINC — A broker or the site owner connects CINC once for the brokerage's site, wherever it's hosted. Agents check leads on the CINC leads page and launch a dial session, and leads marked Do Not Call, without a phone number or in the trash are skipped. Agents sign in to PhoneBurner with their brokerage email address.
+
 🔹 Salesforce — Optimized page reading handles Salesforce list views. Select records and launch just like the API-integrated CRMs above; call logging happens inside PhoneBurner.
 
 🔹 Pipedrive — Same optimized page-reading tier. List-view selection launches directly into a PhoneBurner session.
@@ -86,6 +88,7 @@ The essentials by CRM:
 • Recruiters working candidate outreach out of HubSpot or Close
 • Insurance agencies working AgencyZoom task and lead lists
 • Home improvement teams working new leads out of Leap CRM
+• Real estate brokerages working leads in CINC
 • Sales ops leaders replacing copy-paste workflows with a one-click launch from their team's existing lists and task queues
 • Teams on niche or industry-specific CRMs where a purpose-built integration doesn't exist — the generic list scanner turns your existing CRM into a launchpad without a custom build
 
@@ -145,11 +148,13 @@ Generic list scanning works on many CRM websites without connection. But the dee
 • Dial sessions support up to 500 contacts
 • Features vary slightly by CRM
 
-🆕 What's New in v0.9.2
+🆕 What's New in v0.9.3
 
-↔️ Move the Follow widget anywhere: drag it by its top bar to whichever spot on the page is clear. It remembers where you put it for each CRM, and a double-click on the bar sends it back to the corner.
+🏠 CINC: a broker or the site owner connects CINC once for the brokerage's site. Agents then check leads on the CINC leads page and start a dial session from the extension. Sign in to PhoneBurner with your brokerage email address (the same domain as your CINC site).
 
-🤏 The minimized Follow widget is now one slim bar, so it covers far less of your CRM.
+🚫 CINC leads marked Do Not Call, leads without a phone number and leads in the trash are skipped.
+
+🔐 Security update: your saved connections move to a new private ID behind the scenes. There's nothing you need to do.
 <!-- PASTE END -->
 
 ---

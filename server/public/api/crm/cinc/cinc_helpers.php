@@ -310,6 +310,22 @@ function cinc_emails_same_owner(string $pbEmail, string $cincEmail, string $site
 }
 
 /**
+ * Is $pbEmail on the CINC site's own domain (the site host, or a site that is a
+ * subdomain of the email's domain)? Free mail domains never count. Who may
+ * LAUNCH from a site (Jeff, 2026-12-28): the PB user who connected it, or a PB
+ * user whose login email is on the site's domain. PhoneBurner doesn't verify
+ * account emails, so this raises the bar rather than proving identity.
+ */
+function cinc_email_on_site(string $pbEmail, string $siteHost): bool {
+  $e = strtolower(trim($pbEmail));
+  $d = substr((string)strrchr($e, '@'), 1);
+  if ($d === '' || strpos($d, '.') === false || in_array($d, CINC_FREE_EMAIL_DOMAINS, true)) return false;
+  $site = cinc_normalize_host($siteHost);
+  if ($site === null) return false;
+  return $site === $d || substr($site, -strlen('.' . $d)) === '.' . $d;
+}
+
+/**
  * The agent's roles as a list of lowercase strings. CINC documents roles
  * (agent, broker, listing_agent, partner, owner, team_lead) but not the exact
  * shape, so accept a list of strings, a map of role => bool, or a single string.

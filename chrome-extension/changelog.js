@@ -16,6 +16,15 @@
 //   }
 
 const PB_CHANGELOG = {
+  "0.9.3": {
+    title: "What's New in v0.9.3",
+    items: [
+      "CINC: a broker or the site owner connects CINC once for the brokerage's site (popup on any CINC page). Agents then check leads on the CINC leads page and start a dial session from the popup",
+      "CINC: sign in to PhoneBurner with your brokerage email address (the same domain as your CINC site) to dial that site's leads",
+      "CINC: leads marked Do Not Call, leads without a phone number and leads in the trash are skipped",
+      "Security update: your saved connections move to a new private ID behind the scenes. There's nothing you need to do"
+    ]
+  },
   "0.9.2": {
     title: "What's New in v0.9.2",
     items: [
