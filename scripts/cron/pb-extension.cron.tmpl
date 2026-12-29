@@ -32,6 +32,12 @@ MAILTO=""
 # Disconnected sites have no token file. See cinc_token_refresh.php.
 20 4 * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/cinc_token_refresh.php >/dev/null 2>&1
 
+# Delete every stored token for browsers idle 30+ days (daily, 04:30 server
+# time): the PhoneBurner PAT and all CRM tokens; the user reconnects. Runs
+# after the keep-alive jobs, which don't count as use. CINC site tokens are
+# per site and untouched. See purge_idle_tokens.php.
+30 4 * * * www-data /usr/bin/php {{REPO_DIR}}/scripts/cron/purge_idle_tokens.php >/dev/null 2>&1
+
 # Retry AgencyZoom call logs that hit a transient AgencyZoom failure at
 # call_done time (5m / 15m / 1h backoff, then give up). Queue files live in the
 # transcript store and share its 7-day sweep. See agencyzoom_call_retry.php.

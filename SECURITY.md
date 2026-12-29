@@ -18,6 +18,8 @@ If you change a file listed under [Files that trigger Security Impact review](#f
 
 ## What we store
 
+**Idle expiry (all per-browser tokens):** a browser that hasn't used the extension for 30 days loses every stored token: the PB PAT and all CRM tokens (`purge_idle_tokens.php`, daily; logic in `purge_idle_client_tokens()`). "Used" means any token access from a web request; the keep-alive crons don't count. CINC site tokens (per site, below) are not affected. "Until disconnect" in the table means "until disconnect or 30 idle days".
+
 | Provider | Tokens stored | Lifetime |
 |---|---|---|
 | **PhoneBurner** | Personal Access Token (PAT) | Until the customer explicitly disconnects |
