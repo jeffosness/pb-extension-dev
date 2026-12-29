@@ -238,26 +238,28 @@ sudo nano "$CFG"
 
 In nano: click into the terminal once, then use the keyboard only (it ignores the mouse). **Ctrl+End** jumps to the bottom; add new keys on a new line just above the final `];`. **Ctrl+K** cuts the current line, **Ctrl+V** pastes from the clipboard. Prepare the real lines in a text editor first and paste them, rather than editing placeholders in nano. Save with **Ctrl+O, Enter**, exit with **Ctrl+X**.
 
+Every key line must look exactly like `    'SOME_CLIENT_ID' => 'value',`: the key name the code reads (check `config.sample.php`), `=>` not `=`, quotes, and a trailing comma, all on one line. A provider's email ("Client ID: ...") is NOT in this shape. When the same value already exists in the other environment, copy that line instead: `sudo grep -E "SOME_CLIENT_(ID|SECRET)" /opt/pb-extension-dev/server/public/config.php`.
+
+**Run step 4 on its own** and paste nothing after it until it says "No syntax errors detected". Steps 5-8 are chained behind it so they can't run on a broken file (2026-12-28: they did, prod returned 500 and the backup was deleted; see LESSONS.md).
+
 ```bash
-# 4. Check before relocking: must say "No syntax errors detected"
+# 4. Check before relocking: must say "No syntax errors detected". If it
+#    doesn't: STOP. Fix it (sudo nano +<line> "$CFG"), or restore with
+#    sudo cp ~/config.php.bak "$CFG", then run step 4 again.
 sudo php -l "$CFG"
-
-# 5. Confirm the new key loads: prints the value in [brackets] (stray spaces
-#    show) or, for a secret, only its length. Swap in your key names.
-sudo php -r '$c = require "'"$CFG"'"; echo "id: [", $c["SOME_CLIENT_ID"] ?? "MISSING", "]\nsecret length: ", strlen($c["SOME_CLIENT_SECRET"] ?? ""), "\n";'
-
-# 6. Relock and verify (look for the 'i' flag)
-sudo chattr +i "$CFG"
-lsattr "$CFG"
-
-# 7. Site still up ("config.php loads": ok)
-curl -s https://extension-dev.phoneburner.biz/health.php   # or https://extension.phoneburner.biz/health.php
-
-# 8. Delete the backup (it holds every secret in the file)
-sudo rm ~/config.php.bak
 ```
 
-If step 4 shows an error: don't relock. Reopen and fix it, or restore with `sudo cp ~/config.php.bak "$CFG"`, then continue from step 4.
+```bash
+# 5-8 run only if the file is valid (the && chain stops at the first failure).
+# 5. Confirm the new key loads: value in [brackets], a secret only as its length.
+# 6. Relock (look for the 'i' flag). 7. Site still up (200). 8. Delete the backup.
+sudo php -l "$CFG" \
+  && sudo php -r '$c = require "'"$CFG"'"; echo "id: [", $c["SOME_CLIENT_ID"] ?? "MISSING", "]\nsecret length: ", strlen($c["SOME_CLIENT_SECRET"] ?? ""), "\n";' \
+  && sudo chattr +i "$CFG" && lsattr "$CFG" \
+  && curl -s -o /dev/null -w "health: %{http_code}\n" https://extension-dev.phoneburner.biz/health.php \
+  && sudo rm ~/config.php.bak
+# For prod, use https://extension.phoneburner.biz/health.php in the curl line.
+```
 
 Never paste a secret into a chat, ticket or PR, and never screenshot `config.php` outside a private conversation: it shows every secret on screen. Add the key name (with a placeholder value) to `config.sample.php` in the PR that first reads it.
 

@@ -6,6 +6,16 @@ Ordered newest-first. When adding a new entry, use the template at the bottom of
 
 ---
 
+## 2026-12-28 — A config.php paste took prod down because the runbook kept going after the syntax check failed
+
+**What happened:** Adding the CINC keys to prod `config.php`, the lines pasted in were in the shape of CINC's email (`'Client ID' = '...'`): wrong key names, `=` instead of `=>`, no commas. The runbook's steps 4-8 were one pasted block, so after step 4 (`php -l`) reported the parse error, step 6 relocked the file and step 8 deleted the backup. Every prod request that loads config returned 500 until the two lines were rewritten in place with `sed` (values kept, so no secret was retyped) and checked against dev's copy. The log shows no gap over 3 minutes, so the outage was short, but it was customer-facing.
+
+**Why we didn't catch it:** The runbook said "if step 4 shows an error: don't relock", but in prose after a single copy-paste block. A pasted block doesn't stop on failure. The guidance assumed the person would read the output between commands, and a paste doesn't give anyone the chance.
+
+**Process change:** (1) The runbook in SERVER_SETUP.md now runs step 4 alone, and steps 5-8 are a single `&&` chain that also re-runs `php -l` first, so nothing relocks or deletes the backup on a broken file. (2) It shows the exact line shape (`'KEY' => 'value',`) and says to copy the line from the other environment when it exists, never from a provider's email. (3) For anyone writing server commands for Jeff: a step that must pass before the next is sent on its own, or chained with `&&`, never as part of a multi-command paste.
+
+---
+
 ## 2026-10-06 — Dashboard data feeds were public; only the dashboard page was behind Basic Auth
 
 **What happened:** While scoping server CPU/disk monitoring for the dashboard, a no-credentials `curl` against prod showed `metrics/crm_usage_dashboard.php` correctly returned 401, but its four JSON feeds (`api/core/{crm_usage,sse_usage,daily_agent,token_summary}_stats.php`) returned 200 to anyone. They exposed usage volume, per-CRM breakdowns, PhoneBurner user IDs mapped to CRM usage (`by_user`), call-outcome counts, live session counts, and server file paths (`audit_path`). No tokens or contact PII. Fixed by moving the feeds to `metrics/api/` (covered by the vhost's `<Location "/metrics/">` Basic Auth) and adding `metrics_require_auth()` in `metrics/metrics_auth.php`, a PHP-level check that refuses to serve unless Apache authenticated the request.
