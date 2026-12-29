@@ -1064,7 +1064,7 @@ Click-to-call buttons, and AI call summaries and transcripts in Leap, aren't par
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| "To dial this site's CINC leads, sign in to PhoneBurner with your @… email address" | The agent's PhoneBurner login isn't on the brokerage's domain | In the extension, open **Settings**, disconnect PhoneBurner, then connect again with a Personal Access Token from a PhoneBurner login on the brokerage domain. If the agent's PhoneBurner login uses a personal email, the account admin changes it in PhoneBurner first. |
+| "To dial this site's CINC leads, your PhoneBurner login needs your @… email address" | The agent's PhoneBurner login email isn't on the brokerage's domain | The PhoneBurner account admin changes the agent's login email to their brokerage address; the next launch works (no reconnect needed). If the agent has a separate PhoneBurner login on that address, connect its Personal Access Token in **Settings** instead. |
 | "CINC isn't connected for this site yet" | No broker has connected this site | A broker or the site owner connects it once (see above). |
 | "CINC needs to be reconnected for this site" | CINC stopped accepting the site's connection (for example, it went unused for 30 days, or the broker's access changed) | The broker reconnects from the popup on the CINC site. |
 | Fewer contacts in the session than leads checked | Do Not Call label, no phone number, or lead in the trash | Expected. The popup shows how many were skipped. |

@@ -67,7 +67,23 @@ $site = load_cinc_site_tokens($siteKey);
 // Same-team check (see header).
 if (is_array($site)) {
   $connector = (string)($site['connected_by']['member_user_id'] ?? '');
-  $pbEmail = $member_user_id ? (string)(load_user_settings($member_user_id)['profile']['email_address'] ?? '') : '';
+  // Ask PhoneBurner for the CURRENT email (the saved profile only refreshes
+  // when a PAT is saved, so it can be stale in either direction).
+  [$meInfo, $meBody] = pb_api_call($pat, 'GET', '/members/me');
+  $me = ($meInfo && ($meInfo['http_code'] ?? 0) === 200) ? ($meBody['members']['members'] ?? null) : null;
+  if (is_array($me)) {
+    $pbEmail = (string)($me['email_address'] ?? '');
+    $freshMember = (string)($me['member_user_id'] ?? $me['user_id'] ?? '');
+    if ($freshMember !== '') {
+      $member_user_id = $freshMember;
+      save_user_profile($client_id, $freshMember, $me);
+    }
+  } else {
+    // PhoneBurner didn't answer: fall back to the saved profile.
+    $fail = describe_api_failure($meInfo, $meBody);
+    api_log('cinc_launch.members_me_failed', ['client_id_hash' => $cidHash, 'status' => $fail['status'], 'provider_msg' => $fail['message']]);
+    $pbEmail = $member_user_id ? (string)(load_user_settings($member_user_id)['profile']['email_address'] ?? '') : '';
+  }
   $siteHost = (string)($site['site_host'] ?? $host);
   $allowed = ($member_user_id && $connector !== '' && (string)$member_user_id === $connector)
     || cinc_email_on_site($pbEmail, $siteHost);
@@ -79,8 +95,9 @@ if (is_array($site)) {
     ]);
     $domain = cinc_normalize_host($siteHost) ?? $host;
     api_error(
-      "To dial this site's CINC leads, sign in to PhoneBurner with your @{$domain} email address. "
-      . "In the extension, open Settings, disconnect PhoneBurner, and connect again with a Personal Access Token from that account.",
+      "To dial this site's CINC leads, your PhoneBurner login needs your @{$domain} email address. "
+      . "Ask your PhoneBurner admin to update your login email, then try again. If you have a separate "
+      . "PhoneBurner login on that address, connect its Personal Access Token in Settings instead.",
       'cinc_not_on_site', 403
     );
   }
