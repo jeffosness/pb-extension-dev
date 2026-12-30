@@ -316,9 +316,11 @@ function {crm_name}_log_call(array $state, array $payload, array $lastCall, stri
 
 9. **Click-to-call is a separate path with a different payload.** `softphone_call_done.php` is HMAC-signed, carries no session, and uses `contact.crm_id`/`crm_name`. Never parse the two envelopes with the same code (LESSONS.md 2026-07-03). See "Adding click-to-call (C2C)" below.
 
-10. **Test against real payloads.** A logger's end-to-end test must feed a captured `call_done` (and the PB contact-lookup shape), never a hand-built one. The AgencyZoom logger passed a hand-built test and skipped every real call (LESSONS.md 2026-12-05).
+10. **If the logger closes CRM tasks on its own, each rep must be able to turn that off.** Picking and completing a task the rep didn't pick for this call (AgencyZoom's "oldest open call task") clashes with reps who schedule several tasks per lead per day or close tasks by hand (AgencyZoom, 2026-12-30). Ship a per-rep checkbox on that CRM's Settings card, default on, saved server-side next to the rep's tokens and read by the logger at write time; turned off, the call is still logged (as its own new record) and no existing task is touched. Never an environment variable. Pattern: AgencyZoom `close_tasks` (`save_settings.php`, `az_close_tasks_enabled()`). Not covered: completing the task the rep explicitly dialed (HubSpot Task Queue, Apollo sequence tasks), where completing it is the point of the launch.
 
-11. **Bookkeeping:**
+11. **Test against real payloads.** A logger's end-to-end test must feed a captured `call_done` (and the PB contact-lookup shape), never a hand-built one. The AgencyZoom logger passed a hand-built test and skipped every real call (LESSONS.md 2026-12-05).
+
+12. **Bookkeeping:**
     - Add the endpoint basenames that read your tokens (`call_done`, `transcript_done`, `transcript_retry`, any cron) to `token_read_whitelist()`.
     - Keep log event names stable (`{crm}_call_log`, `{crm}_call_log.skip`); SUPPORT_RUNBOOK.md greps them.
 
@@ -604,6 +606,10 @@ the API does the writes. Don't add scraped fallbacks for anything the API covers
      call block, then complete it.
   3. Otherwise, create a `call` task with the block and complete it.
   Every outcome closes the task; the outcome is written in the block.
+  A rep who turned off **Close my open call task after each call** (Settings,
+  `close_tasks: false` in the token file via `save_settings.php`) skips step 2,
+  so every call creates its own completed task and scheduled tasks stay open.
+  A reconnect keeps the choice; Disconnect resets it.
 - **Never read comments back through `GET /tasks/{id}`:** it strips the HTML.
   Read the original once from `GET /leads/{id}/tasks` (real HTML, open tasks
   only) and keep our own copy of what we add: the *task doc* in the transcript

@@ -742,6 +742,7 @@ The **invariants** that MUST hold when adding a provider (kept here because they
 - **`webhooks/call_done.php` is a pure dispatcher.** No provider-specific logic — dispatch to `{provider}_call_logger.php` based on `state.crm_name`.
 - **Disambiguate by `crm_name`, not by prefixing the ID.** PhoneBurner matches `(crm_id, crm_name)` pairs, so a contact and a company with the same numeric HubSpot ID stay as separate PB records via distinct `crm_name` values (`hubspot` / `hubspotcompany` / `hubspotdeal`). The full history + rationale is in CRMS.md.
 - **`contacts_map` key MUST match `crm_id`.** If they diverge, webhook lookups fail silently and the follow-me overlay stops navigating.
+- **Auto-closing CRM tasks needs a per-rep opt-out.** If a call logger picks and completes a task the rep didn't explicitly dial (e.g. "the lead's oldest open call task"), ship a Settings checkbox that turns it off and still logs the call. Rule and pattern: [CRMS.md → Phase 3 rule 10](CRMS.md#phase-3-call-logging).
 
 ---
 

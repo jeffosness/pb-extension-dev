@@ -63,6 +63,8 @@ Follow the pattern of existing scanners (Pipedrive, Close, Salesforce). Key rule
 
 Follow the HubSpot pattern in `server/public/api/crm/hubspot/`. See CLAUDE.md "Adding L3 Provider" section.
 
+**If the call logger closes CRM tasks on its own** (picks one the rep didn't dial, like "the lead's oldest open call task"), add a per-rep Settings checkbox to turn that off while still logging the call. See CRMS.md → Phase 3 rule 10 (pattern: AgencyZoom `close_tasks`).
+
 ## Step 3: Content Script Safety Rules
 
 These are non-negotiable — learned from real breakage:

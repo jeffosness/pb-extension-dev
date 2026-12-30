@@ -362,6 +362,17 @@ function az_pick_task(array $tasks, ?int $assigneeId, string $todayYmd): ?array 
 }
 
 /**
+ * Whether calls may close the rep's existing call tasks (the per-rep setting on
+ * the popup's AgencyZoom Settings card, saved as `close_tasks` in the token
+ * file by save_settings.php). Absent = true, the original behavior. Off = every
+ * call creates its own completed "Call" task and leaves scheduled ones alone,
+ * for reps who plan several call tasks per lead per day and close them by hand.
+ */
+function az_close_tasks_enabled(?array $tokens): bool {
+  return !is_array($tokens) || !array_key_exists('close_tasks', $tokens) || $tokens['close_tasks'] !== false;
+}
+
+/**
  * The rep's "today" for task due dates. PhoneBurner's call_done start_time is in
  * the rep's own local time ("2026-06-18 10:51:04"), which is exactly the clock
  * AgencyZoom due dates are set in, so prefer it. Fallback: US Pacific, the

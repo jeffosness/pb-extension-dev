@@ -719,7 +719,7 @@ function leapcrmResetUi() {
   LEAPCRM_STATE.settingsLoaded = false;
   if (typeof LEAPCRM_PREVIEW_SEQ !== "undefined") LEAPCRM_PREVIEW_SEQ++;
 }
-let AGENCYZOOM_STATE = { connected: false, needsReconnect: false };
+let AGENCYZOOM_STATE = { connected: false, needsReconnect: false, closeTasks: true };
 
 // Resolved once at popup init (getEnvOverride) so the gates below are sync.
 let POPUP_ENV = DEFAULT_ENV;
@@ -1152,6 +1152,8 @@ function applyContextVisibility(ctx, pbConnected) {
         : "Connected ✔ — calls log to AgencyZoom tasks.";
     }
     if (azDisconnectBtn) azDisconnectBtn.disabled = false;
+    const azCloseTasks = $("agencyzoom-close-tasks");
+    if (azCloseTasks) azCloseTasks.checked = AGENCYZOOM_STATE.closeTasks;
   }
 
   // Populate active cards
@@ -2144,9 +2146,12 @@ async function checkAgencyZoomConnectionState() {
     const state = await hsPost("crm/agencyzoom/state.php");
     AGENCYZOOM_STATE.connected = !!state?.agencyzoom?.connected;
     AGENCYZOOM_STATE.needsReconnect = !!state?.agencyzoom?.needs_reconnect;
+    // Absent (older server) = the original behavior: calls close tasks.
+    AGENCYZOOM_STATE.closeTasks = state?.agencyzoom?.close_tasks !== false;
   } catch (e) {
     AGENCYZOOM_STATE.connected = false;
     AGENCYZOOM_STATE.needsReconnect = false;
+    AGENCYZOOM_STATE.closeTasks = true;
   }
   return AGENCYZOOM_STATE.connected;
 }
@@ -2203,8 +2208,43 @@ async function saveAgencyZoomCredentials() {
   applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
   await showAlert(
     "AgencyZoom connected. From now on each call closes the lead's oldest open call task " +
-    "(or adds a completed Call task) with the result, recording link and AI summary."
+    "(or adds a completed Call task) with the result, recording link and AI summary. " +
+    "To keep your call tasks open instead, turn off \"Close my open call task\" in Settings."
   );
+}
+
+// Settings → "Close my open call task after each call". Saved server-side
+// because the call logger (webhook) is what applies it.
+async function saveAgencyZoomCloseTasks() {
+  if (!agencyzoomL3Enabled()) return;
+  const box = $("agencyzoom-close-tasks");
+  const status = $("agencyzoom-close-tasks-status");
+  if (!box) return;
+  const want = box.checked;
+  box.disabled = true;
+  if (status) {
+    status.textContent = "Saving…";
+    status.classList.add("loading");
+  }
+
+  const resp = await hsPost("crm/agencyzoom/save_settings.php", { close_tasks: want });
+
+  if (status) status.classList.remove("loading");
+  box.disabled = false;
+  if (!resp || resp.ok !== true) {
+    box.checked = AGENCYZOOM_STATE.closeTasks;
+    const errorMsg = getErrorMessage(resp, "Could not save the AgencyZoom setting.");
+    if (status) status.textContent = errorMsg;
+    await showAlert(errorMsg);
+    return;
+  }
+  AGENCYZOOM_STATE.closeTasks = resp.close_tasks !== false;
+  box.checked = AGENCYZOOM_STATE.closeTasks;
+  if (status) {
+    status.textContent = AGENCYZOOM_STATE.closeTasks
+      ? "Saved. Calls close your oldest open call task."
+      : "Saved. Each call is logged as its own new task.";
+  }
 }
 
 async function disconnectAgencyZoom() {
@@ -3366,6 +3406,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // AgencyZoom call logging (GH #277)
   $("agencyzoom-save-credentials")?.addEventListener("click", saveAgencyZoomCredentials);
   $("agencyzoom-disconnect")?.addEventListener("click", disconnectAgencyZoom);
+  $("agencyzoom-close-tasks")?.addEventListener("change", saveAgencyZoomCloseTasks);
 
   // Inline Connect prompts on the Dial tab (issue #113). Each button just
   // delegates to the existing OAuth-start function for that CRM.

@@ -52,6 +52,10 @@ $outcome = az_with_token_lock((string)$client_id, function () use ($client_id, $
   $tokens['assignee_id']        = az_lookup_assignee_id($tokens['jwt'], $tokens['user_id']);
   $tokens['assignee_lookup_at'] = time();
   $tokens['created_at']         = time();
+  // Reconnecting (e.g. after a password change) keeps the rep's Settings
+  // choice; a Disconnect deleted the file, so that starts from the default.
+  $prev = load_agencyzoom_tokens($client_id);
+  if (is_array($prev) && array_key_exists('close_tasks', $prev)) $tokens['close_tasks'] = $prev['close_tasks'] !== false;
   save_agencyzoom_tokens($client_id, $tokens);
   return ['ok' => true, 'has_assignee_id' => $tokens['assignee_id'] !== null];
 });

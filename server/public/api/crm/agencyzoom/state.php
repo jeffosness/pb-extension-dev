@@ -5,11 +5,14 @@
 //   connected        — we hold AgencyZoom tokens
 //   needs_reconnect  — AgencyZoom rejected our refresh token (expired, password
 //                      changed); calls aren't logging until the rep logs in again
+//   close_tasks      — calls close the rep's oldest open call task (default);
+//                      false = each call gets its own new task (save_settings.php)
 //
 // IMPORTANT: Extension-facing endpoint => return FLAT keys. Use api_ok_flat().
 
 require_once __DIR__ . '/../../core/bootstrap.php';
 require_once __DIR__ . '/../../../utils.php';
+require_once __DIR__ . '/agencyzoom_helpers.php';
 
 $data      = json_input();
 $client_id = get_client_id_or_fail($data);
@@ -31,5 +34,6 @@ api_ok_flat([
   'agencyzoom'       => [
     'connected'       => $connected,
     'needs_reconnect' => $needsReconnect,
+    'close_tasks'     => az_close_tasks_enabled($tokens),
   ],
 ]);
