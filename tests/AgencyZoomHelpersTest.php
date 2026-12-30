@@ -71,6 +71,20 @@ final class AgencyZoomHelpersTest extends TestCase
     }
 
     #[Test]
+    public function close_tasks_setting_defaults_on_and_only_an_explicit_false_turns_it_off(): void
+    {
+        // Every token file written before the setting existed has no key: unchanged behavior.
+        $this->assertTrue(az_close_tasks_enabled(['refresh_token' => 'r']));
+        $this->assertTrue(az_close_tasks_enabled(null));
+        $this->assertTrue(az_close_tasks_enabled(['close_tasks' => true]));
+        $this->assertFalse(az_close_tasks_enabled(['close_tasks' => false]));
+        // Only a real false opts out; junk never silently stops closing tasks.
+        $this->assertTrue(az_close_tasks_enabled(['close_tasks' => 0]));
+        $this->assertTrue(az_close_tasks_enabled(['close_tasks' => 'false']));
+        $this->assertTrue(az_close_tasks_enabled(['close_tasks' => null]));
+    }
+
+    #[Test]
     public function unknown_assignee_closes_nothing(): void
     {
         $this->assertNull(az_pick_task([$this->task(1, '2026-01-01')], null, '2026-12-04'));

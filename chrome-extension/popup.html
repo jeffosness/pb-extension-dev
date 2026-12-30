@@ -859,6 +859,20 @@
         <div id="agencyzoom-settings-card" class="card hidden">
           <div class="card-title">AgencyZoom Connection</div>
           <div id="agencyzoom-settings-status" class="status"></div>
+
+          <label class="label-inline mt-10" for="agencyzoom-close-tasks">
+            <input type="checkbox" id="agencyzoom-close-tasks" />
+            Close my open call task after each call
+          </label>
+          <div class="help-text mt-6">
+            Default: On. Each call closes the lead's oldest open call task due
+            today or earlier. Turn off if you schedule several call tasks per
+            lead and close them yourself: calls are then logged on a new
+            completed Call task (one per lead per dial session) and your open
+            call tasks are left alone.
+          </div>
+          <div id="agencyzoom-close-tasks-status" class="status mt-4"></div>
+
           <div class="help-text mt-10">
             Disconnecting deletes your saved AgencyZoom login from our server and
             stops calls logging to AgencyZoom. You can still launch dial sessions

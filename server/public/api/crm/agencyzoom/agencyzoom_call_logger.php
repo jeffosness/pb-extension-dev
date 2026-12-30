@@ -14,7 +14,11 @@
 //      to this rep → add the call, then complete it.
 //   3. Else: create a new "Call" task with the call block and complete it.
 // Every outcome closes the task (no-answer included); the outcome is written
-// in the block. See agencyzoom_helpers.php for the API gotchas.
+// in the block. A rep who turned off "Close my call tasks" in Settings
+// (close_tasks: false, az_close_tasks_enabled) skips step 2: the lead's first
+// call in a session creates its own completed task (step 1 still applies) and
+// their scheduled tasks stay open. See
+// agencyzoom_helpers.php for the API gotchas.
 //
 // Durability: the chosen task is checkpointed in the task doc BEFORE any write,
 // a task is completed only after its comments landed, and an unfinished
@@ -181,6 +185,9 @@ function agencyzoom_apply_call(array $in): string {
     return $reason === 'refresh_failed' ? 'retry' : 'skip';
   }
   $assigneeId = az_ensure_assignee_id($clientId, $jwt);
+  // Read at apply time (not stored in $in), so a queued retry follows the
+  // setting as it is now. Only matters before this lead's task is chosen.
+  $closeTasks = az_close_tasks_enabled(load_agencyzoom_tokens($clientId));
 
   $block = [
     'key'  => (string)$in['call_key'],
@@ -193,20 +200,23 @@ function agencyzoom_apply_call(array $in): string {
     ]),
   ];
 
-  $r = az_with_lead_lock($clientId, $leadId, function () use ($in, $jwt, $leadId, $docKey, $assigneeId, $block, $log) {
+  $r = az_with_lead_lock($clientId, $leadId, function () use ($in, $jwt, $leadId, $docKey, $assigneeId, $closeTasks, $block, $log) {
     $doc = az_task_doc_load($docKey);
     $path = 'appended_same_session';
     $justCreated = false;
 
     if (!is_array($doc) || empty($doc['task_id'])) {
-      list($code, $tasks, $raw, $info) = az_http('GET', 'leads/' . $leadId . '/tasks', null, $jwt);
-      if ($code !== 200 || !is_array($tasks)) {
-        // Don't fall through to creating a task: if the read failed we can't
-        // know there's no open one, and we'd leave it open AND add a duplicate.
-        az_log_failure('agencyzoom_call_log.tasks_read_error', $info, $tasks, $log);
-        return ['path' => 'tasks_read_failed', 'result' => 'retry', 'task_id' => null];
+      $picked = null;
+      if ($closeTasks) {
+        list($code, $tasks, $raw, $info) = az_http('GET', 'leads/' . $leadId . '/tasks', null, $jwt);
+        if ($code !== 200 || !is_array($tasks)) {
+          // Don't fall through to creating a task: if the read failed we can't
+          // know there's no open one, and we'd leave it open AND add a duplicate.
+          az_log_failure('agencyzoom_call_log.tasks_read_error', $info, $tasks, $log);
+          return ['path' => 'tasks_read_failed', 'result' => 'retry', 'task_id' => null];
+        }
+        $picked = az_pick_task($tasks, $assigneeId, az_today_ymd((string)$in['start_time']));
       }
-      $picked = az_pick_task($tasks, $assigneeId, az_today_ymd((string)$in['start_time']));
 
       if ($picked !== null) {
         $path = 'closed_existing';
@@ -299,6 +309,7 @@ function agencyzoom_apply_call(array $in): string {
     'has_recording' => strpos($block['html'], 'Listen to recording') !== false,
     'has_notes'     => !empty($in['notes']),
     'has_assignee'  => $assigneeId !== null,
+    'close_tasks'   => $closeTasks,
   ]);
   return $r['result'];
 }

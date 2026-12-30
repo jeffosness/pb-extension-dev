@@ -74,7 +74,7 @@ The extension supports two integration levels. The level determines which featur
 | "More than 500 contacts" / "Why is my session truncated" | [500-contact limit](#18-500-contact-limit) |
 | "I selected 100 but only X showed up" / "Counts vary on the same list" / "Some of my selected contacts are missing from the dial session" | [Fewer contacts than selected](#24-fewer-contacts-in-dial-session-than-selected) |
 | "The flame icon isn't showing" / "Click-to-call button missing" / "Two call buttons on every record" / "Mic prompt on click-to-call" | [Click-to-Call (HubSpot)](#25-click-to-call-hubspot) |
-| "Can I use AgencyZoom?" / "AgencyZoom calls not logging" / "Which task got closed?" / "AgencyZoom click-to-call" / "Multiple tasks per lead" | [AgencyZoom](#26-agencyzoom) |
+| "Can I use AgencyZoom?" / "AgencyZoom calls not logging" / "Which task got closed?" / "AgencyZoom click-to-call" / "Multiple tasks per lead" / "Stop closing AgencyZoom tasks" | [AgencyZoom](#26-agencyzoom) |
 | "Can I use Forth?" / "Connect Forth" / "Forth API key / Key ID / Secret" / "Where do I get Forth credentials" | [Forth CRM](#27-forth-crm) |
 | "Forth calls/notes not logging" / "Forth click-to-call wrong number" / "Forth cell vs home number" | [Forth CRM](#27-forth-crm) |
 | "Can I use Leap?" / "Connect Leap" / "Where do I put the Leap API key" / "Leap shows more leads than the extension" / "Lost jobs" / "DNC flag in Leap" | [Leap CRM](#30-leap-crm) |
@@ -842,6 +842,7 @@ In AgencyZoom a logged call is a **call task**. After each call:
 The call details are: the call result (disposition), duration, call time, a **Listen to recording** link (connected calls with recording on), and any notes typed during the call. A few minutes later, if PhoneBurner call recording and transcription are on, the **AI summary and transcript** are added to the same task.
 
 - **Every call result closes the task**, including No Answer and Left Message. The result is written on the task.
+- **Keep your scheduled call tasks open (v0.9.4+):** popup → **Settings** → **AgencyZoom Connection** → uncheck **Close my open call task after each call**. Calls are then logged on a new completed **"Call"** task (one per lead per dial session, and one per click-to-call call), and your existing call tasks are left for you to close. Useful if you schedule several call tasks per lead per day (morning, afternoon, final call) or close tasks yourself. The setting is per rep and applies from the next lead you call; a lead already called in the current dial session keeps the task it started on. It stays through a reconnect, and goes back to on if you disconnect AgencyZoom or your saved login is removed after 30 days without use.
 - **One task per lead per dial session.** If the rep calls a lead's second number in the same session, that call is added to the same task; a second task is not closed.
 - **Click-to-call** closes one task per call, using the same rules.
 - **Notes typed on the task in AgencyZoom are kept.** If the rep edits the task after the call, later additions (like the transcript) go on the lead as a separate note instead of overwriting the rep's text.
@@ -865,7 +866,9 @@ A PhoneBurner flame button appears next to phone numbers on the **Leads list**, 
 | "AgencyZoom did not accept that email and password" | Wrong email/password, or the account uses single sign-on without an AgencyZoom password | Confirm the rep can sign in at app.agencyzoom.com with that email and password. |
 | "Couldn't reach AgencyZoom just now" | AgencyZoom didn't respond | Try again in a minute. |
 | Settings says the login expired | The saved login was rejected (often after a password change) | Sign in again on the connect card. |
-| A call didn't close the task I expected | Only **call** tasks due today or earlier and **assigned to the connected rep** are closed, oldest first; otherwise a new completed "Call" task is created | Check the task's type, due date and assignee. |
+| A call didn't close the task I expected | Only **call** tasks due today or earlier and **assigned to the connected rep** are closed, oldest first; otherwise a new completed "Call" task is created. Due **date** counts, not time of day, so a lead's morning, afternoon and final call tasks for today are all eligible from the start of the day | Check the task's type, due date and assignee. |
+| Calls close call tasks I planned for later, or I close tasks myself and two get closed | Each call closes the lead's oldest open call task due today or earlier | Settings → AgencyZoom Connection → uncheck **Close my open call task after each call** (v0.9.4+). Calls then log as their own new tasks. |
+| Calls stopped closing my call tasks | **Close my open call task after each call** is unchecked | Check it again in Settings → AgencyZoom Connection. |
 | Two numbers called on one lead closed only one task | Working as intended: one task per lead per dial session | Both calls are in that task's details. |
 | No AI summary or transcript on the task | Call recording or transcription is off in PhoneBurner, or it's still processing (it can take a few minutes) | Confirm recording and transcription are on; check again in a few minutes. |
 | No flame buttons next to phone numbers | The extension hasn't been granted access to AgencyZoom yet | Connect AgencyZoom (or launch a dial session) from the popup, which grants access, then reload the page. |

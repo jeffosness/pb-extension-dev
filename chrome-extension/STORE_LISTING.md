@@ -71,7 +71,7 @@ The essentials by CRM:
 
 🔹 Forth CRM — Launch from a contact list or a single record, with the cell number dialed first. Calls and notes log to the contact's Call History, attributed to the rep who made the call, and click-to-call sits on every number. Connect with an API key from your Forth admin.
 
-🔹 AgencyZoom — Launch from your Tasks list or Leads list, with each lead's secondary phone included. Every call closes the lead's oldest open call task with the result, call time, recording link and your notes, and AI summaries and transcripts are added to the same task. Click-to-call sits next to phone numbers on the Leads list, Pipeline, Tasks list and lead pages. Connect once with your AgencyZoom login.
+🔹 AgencyZoom — Launch from your Tasks list or Leads list, with each lead's secondary phone included. Every call closes the lead's oldest open call task with the result, call time, recording link and your notes, and AI summaries and transcripts are added to the same task. Prefer to close tasks yourself? Turn that off in Settings and calls are logged on a new task instead. Click-to-call sits next to phone numbers on the Leads list, Pipeline, Tasks list and lead pages. Connect once with your AgencyZoom login.
 
 🔹 Leap CRM — Pick a workflow stage (like Lead) and dial its newest leads first, 25 to 500 at a time, optionally only customers with a flag you choose. Customers with your Do Not Call flag, lost jobs, and anyone you called recently or have called too many times are skipped, with the window and limit set by you. Every call adds a note to the job with your name, the result and your notes, and you can have specific results move the job to a stage, add a flag or create a follow-up task. Marking a call Do Not Call adds your DNC flag in Leap. Connect with an API key from your Leap admin.
 
@@ -148,13 +148,9 @@ Generic list scanning works on many CRM websites without connection. But the dee
 • Dial sessions support up to 500 contacts
 • Features vary slightly by CRM
 
-🆕 What's New in v0.9.3
+🆕 What's New in v0.9.4
 
-🏠 CINC: a broker or the site owner connects CINC once for the brokerage's site. Agents then check leads on the CINC leads page and start a dial session from the extension. Sign in to PhoneBurner with your brokerage email address (the same domain as your CINC site).
-
-🚫 CINC leads marked Do Not Call, leads without a phone number and leads in the trash are skipped.
-
-🔐 Security update: your saved connections move to a new private ID behind the scenes. There's nothing you need to do.
+📋 AgencyZoom: keep your scheduled call tasks open. In Settings, uncheck "Close my open call task after each call" and calls are logged on a new task instead, so reps who plan several call tasks per lead per day can close them on their own schedule.
 <!-- PASTE END -->
 
 ---

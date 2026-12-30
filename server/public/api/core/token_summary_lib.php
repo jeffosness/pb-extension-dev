@@ -114,6 +114,8 @@ function token_read_whitelist(): array
         // agencyzoom_token_refresh cron keeps the 7-day refresh token alive.
         'agencyzoom' => [
             'state', 'save_credentials', 'oauth_disconnect',
+            // Settings card: "Close my call tasks" (close_tasks in the token file).
+            'save_settings',
             // Launch for connected reps: fetches each lead's secondary phone.
             'pb_dialsession_selection',
             'call_done', 'transcript_done', 'transcript_retry',

@@ -9,7 +9,7 @@
 // key as a backstop.
 //
 // Accepts: { client_id, agencyzoom_username, agencyzoom_password }
-// Returns: { ok: true, agencyzoom_ready: true }
+// Returns: { ok: true, agencyzoom_ready: true, close_tasks: bool }
 //
 // IMPORTANT: Extension-facing endpoint => return FLAT keys. Use api_ok_flat().
 
@@ -52,8 +52,12 @@ $outcome = az_with_token_lock((string)$client_id, function () use ($client_id, $
   $tokens['assignee_id']        = az_lookup_assignee_id($tokens['jwt'], $tokens['user_id']);
   $tokens['assignee_lookup_at'] = time();
   $tokens['created_at']         = time();
+  // Reconnecting (e.g. after a password change) keeps the rep's Settings
+  // choice; a Disconnect deleted the file, so that starts from the default.
+  $prev = load_agencyzoom_tokens($client_id);
+  if (is_array($prev) && array_key_exists('close_tasks', $prev)) $tokens['close_tasks'] = $prev['close_tasks'] !== false;
   save_agencyzoom_tokens($client_id, $tokens);
-  return ['ok' => true, 'has_assignee_id' => $tokens['assignee_id'] !== null];
+  return ['ok' => true, 'has_assignee_id' => $tokens['assignee_id'] !== null, 'close_tasks' => az_close_tasks_enabled($tokens)];
 });
 unset($password, $data);
 
@@ -76,4 +80,5 @@ api_log('agencyzoom_save_credentials.ok', [
 
 api_ok_flat([
   'agencyzoom_ready' => true,
+  'close_tasks'      => $outcome['close_tasks'],
 ]);
