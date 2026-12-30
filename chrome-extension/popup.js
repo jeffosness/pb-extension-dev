@@ -1153,7 +1153,8 @@ function applyContextVisibility(ctx, pbConnected) {
     }
     if (azDisconnectBtn) azDisconnectBtn.disabled = false;
     const azCloseTasks = $("agencyzoom-close-tasks");
-    if (azCloseTasks) azCloseTasks.checked = AGENCYZOOM_STATE.closeTasks;
+    // Disabled = a save is in flight; don't flip the box back to the old value.
+    if (azCloseTasks && !azCloseTasks.disabled) azCloseTasks.checked = AGENCYZOOM_STATE.closeTasks;
   }
 
   // Populate active cards
@@ -2198,6 +2199,10 @@ async function saveAgencyZoomCredentials() {
 
   AGENCYZOOM_STATE.connected = true;
   AGENCYZOOM_STATE.needsReconnect = false;
+  // A reconnect keeps the rep's Settings choice server-side; mirror it.
+  AGENCYZOOM_STATE.closeTasks = resp.close_tasks !== false;
+  const closeTasksStatus = $("agencyzoom-close-tasks-status");
+  if (closeTasksStatus) closeTasksStatus.textContent = "";
   if (status) status.textContent = "Connected ✔";
   if (btn) btn.disabled = false;
 
@@ -2207,9 +2212,12 @@ async function saveAgencyZoomCredentials() {
   try { await requestOptionalPermissionForActiveSiteBestEffort(); } catch (e) { /* best effort */ }
   applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
   await showAlert(
-    "AgencyZoom connected. From now on each call closes the lead's oldest open call task " +
-    "(or adds a completed Call task) with the result, recording link and AI summary. " +
-    "To keep your call tasks open instead, turn off \"Close my open call task\" in Settings."
+    AGENCYZOOM_STATE.closeTasks
+      ? "AgencyZoom connected. From now on each call closes the lead's oldest open call task " +
+        "(or adds a completed Call task) with the result, recording link and AI summary. " +
+        "To keep your call tasks open instead, turn off \"Close my open call task\" in Settings."
+      : "AgencyZoom connected. Calls are logged on a new completed Call task with the result, " +
+        "recording link and AI summary, and your open call tasks are left alone (your Settings choice)."
   );
 }
 
@@ -2243,7 +2251,7 @@ async function saveAgencyZoomCloseTasks() {
   if (status) {
     status.textContent = AGENCYZOOM_STATE.closeTasks
       ? "Saved. Calls close your oldest open call task."
-      : "Saved. Each call is logged as its own new task.";
+      : "Saved. Calls are logged on a new task and your open call tasks stay open.";
   }
 }
 
@@ -2271,6 +2279,10 @@ async function disconnectAgencyZoom() {
 
   AGENCYZOOM_STATE.connected = false;
   AGENCYZOOM_STATE.needsReconnect = false;
+  // The server deleted the file, so the setting is back to its default.
+  AGENCYZOOM_STATE.closeTasks = true;
+  const closeTasksStatus = $("agencyzoom-close-tasks-status");
+  if (closeTasksStatus) closeTasksStatus.textContent = "";
   applyContextVisibility(ACTIVE_CTX, PB_CONNECTED);
 }
 

@@ -608,8 +608,10 @@ the API does the writes. Don't add scraped fallbacks for anything the API covers
   Every outcome closes the task; the outcome is written in the block.
   A rep who turned off **Close my open call task after each call** (Settings,
   `close_tasks: false` in the token file via `save_settings.php`) skips step 2,
-  so every call creates its own completed task and scheduled tasks stay open.
-  A reconnect keeps the choice; Disconnect resets it.
+  so the lead's first call in a session creates its own completed task (rule 1
+  still applies after that) and scheduled tasks stay open. Read at apply time,
+  but a lead whose task doc already exists keeps that task. A reconnect keeps
+  the choice; Disconnect and the 30-day idle purge reset it.
 - **Never read comments back through `GET /tasks/{id}`:** it strips the HTML.
   Read the original once from `GET /leads/{id}/tasks` (real HTML, open tasks
   only) and keep our own copy of what we add: the *task doc* in the transcript

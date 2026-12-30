@@ -15,8 +15,9 @@
 //   3. Else: create a new "Call" task with the call block and complete it.
 // Every outcome closes the task (no-answer included); the outcome is written
 // in the block. A rep who turned off "Close my call tasks" in Settings
-// (close_tasks: false, az_close_tasks_enabled) skips step 2: every call gets
-// its own new completed task and their scheduled tasks stay open. See
+// (close_tasks: false, az_close_tasks_enabled) skips step 2: the lead's first
+// call in a session creates its own completed task (step 1 still applies) and
+// their scheduled tasks stay open. See
 // agencyzoom_helpers.php for the API gotchas.
 //
 // Durability: the chosen task is checkpointed in the task doc BEFORE any write,

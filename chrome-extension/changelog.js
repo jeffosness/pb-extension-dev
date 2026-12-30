@@ -19,7 +19,7 @@ const PB_CHANGELOG = {
   "0.9.4": {
     title: "What's New in v0.9.4",
     items: [
-      "AgencyZoom: keep your scheduled call tasks open. In Settings, uncheck \"Close my open call task after each call\" and each call is logged as its own new task instead"
+      "AgencyZoom: keep your scheduled call tasks open. In Settings, uncheck \"Close my open call task after each call\" and calls are logged on a new task instead, leaving your open call tasks alone"
     ]
   },
   "0.9.3": {
